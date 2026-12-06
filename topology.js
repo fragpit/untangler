@@ -192,7 +192,11 @@
       let afterUpper = false;
       for (const op of ops) {
         op.persist = persistOf(op);
-        if (op.kind === 'pass') {
+        const fixed = op.kind === 'pass' || (op.kind === 'block' && !op.free) ||
+          (op.kind === 'block' && !blockMembers(op.set, 'lower'));
+        if (fixed) {
+          if (op.kind === 'block' && !op.free) op.zone = blockMembers(op.set, 'lower') && op.zone === 'lower' ? 'lower' : 'upper';
+          if (op.kind === 'block' && op.free) op.zone = 'upper';
           if (op.zone === 'upper') afterUpper = true;
           continue;
         }
@@ -204,9 +208,26 @@
         if (op.persist) return;
         const cfg = frameConfig(ops, k, op.zone);
         op.reference = { cfg, ...extent(cfg) };
-        op.clusters = clustersFor(op, cfg);
+        op.clusters = op.kind === 'block'
+          ? [{ members: blockMembers(op.set, op.zone), sign: 1 }]
+          : clustersFor(op, cfg);
       });
       return ops;
+    }
+
+    function blockMembers(set, zone) {
+      const inside = new Set(set);
+      if (zone === 'upper') return leaves.flatMap((leaf, i) => (inside.has(leaf.id) ? [i] : []));
+      const list = [];
+      let covered = 0;
+      stems.forEach((stem, i) => {
+        const count = stem.leaves.filter(id => inside.has(id)).length;
+        if (count === stem.leaves.length) {
+          list.push(i);
+          covered += count;
+        } else if (count > 0) covered = -Infinity;
+      });
+      return covered === set.length ? list : null;
     }
 
     function frameConfig(ops, k, zone) {
@@ -319,6 +340,14 @@
       const inner = clamp((s - 0.15) / 0.7, 0, 1);
       const shrink = pinchOf(inner);
       const turn = smooth(clamp((inner - 0.25) / 0.5, 0, 1));
+      if (op.kind === 'block') {
+        const list = op.clusters[0].members;
+        if (list.length < 2) return;
+        const center = centroid(cfg, list);
+        const scale = Math.min(1, 0.4 * nearestOutside(cfg, list, center) / Math.max(radius(cfg, list, center), 1e-9));
+        transform(cfg, list, center, TAU * op.turns * turn, 1 - (1 - scale) * shrink);
+        return;
+      }
       const { point, dir } = cutLine(op, cfg, zone);
       const length = Math.hypot(dir[0], dir[1]) || 1;
       const bodyList = members(op.body, zone);
@@ -448,7 +477,7 @@
         if (op.preview) continue;
         number++;
         const cfg = inputConfig(ops, op.zone, op.center);
-        const list = members(op.body, op.zone);
+        const list = op.kind === 'block' ? op.clusters[0].members : members(op.body, op.zone);
         const minX = Math.min(...list.map(i => cfg[i][0]));
         const s = shear(state, op.center);
         const count = op.kind === 'twist' ? null : Math.abs(op.turns);
@@ -545,7 +574,9 @@
      * canopy and the same twist of the rig in the opposite direction get equal factors.
      */
     function signature(op) {
-      const factors = op.kind === 'twist'
+      const factors = op.kind === 'block'
+        ? [{ set: [...op.set].sort(), value: 2 * op.turns, half: false }]
+        : op.kind === 'twist'
         ? [{ set: leafSet(op.zone, members(op.body, op.zone)), value: (op.body === 'canopy' ? 1 : -1) * op.halfTurns, half: op.halfTurns % 2 !== 0 }]
         : op.clusters.map(cluster => ({ set: leafSet(op.zone, cluster.members), value: 2 * cluster.sign * op.turns, half: false }));
       return factors
@@ -590,6 +621,64 @@
       return sig.every((factor, k) => Math.abs(factor.value - count * unit[k]) < 1e-9) ? Math.round(count) : null;
     }
 
+    function blockFrom(source, factor, value) {
+      return {
+        kind: 'block', set: [...factor.set], turns: value / 2, free: source.kind !== 'pass' && !(source.kind === 'block' && !source.free),
+        zone: source.zone, t: source.t, end: source.end, seq: source.seq,
+      };
+    }
+
+    function splitInto(source, sig, changedKey, changedValue) {
+      return sig.flatMap(factor => {
+        const value = factor.key === changedKey ? changedValue : factor.value;
+        return value === 0 ? [] : [blockFrom(source, factor, value)];
+      });
+    }
+
+    /**
+     * Moves one factor of the newest operation onto the most recent operation that twists
+     * the same lines, when it commutes with everything in between. Operations that lose or
+     * change only part of their factors are rewritten as block twists of their line groups.
+     */
+    function mergeFactor(state, sigs, x) {
+      for (const factor of sigs[x]) {
+        let best = null;
+        for (const step of [-1, 1]) {
+          for (let y = x + step; y >= 0 && y < sigs.length; y += step) {
+            const match = sigs[y].find(other => other.key === factor.key);
+            if (match && (!best || (state.ops[y].seq ?? 0) > (state.ops[best.y].seq ?? 0))) best = { y, match };
+            if (!signaturesCommute([factor], sigs[y])) break;
+          }
+        }
+        if (!best) continue;
+        const target = state.ops[best.y];
+        const source = state.ops[x];
+        const total = best.match.value + factor.value;
+        let targetOps;
+        if (sigs[best.y].length === 1) {
+          const key = countKey(target);
+          const unit = best.match.value / target[key];
+          const count = total / unit;
+          if (!Number.isInteger(count)) continue;
+          targetOps = count === 0 ? [] : [{ ...target, [key]: count }];
+        } else {
+          if (sigs[best.y].some(other => other.half) || total % 2 !== 0) continue;
+          targetOps = splitInto(target, sigs[best.y], factor.key, total);
+        }
+        if (sigs[x].some(other => other.half)) continue;
+        const sourceOps = splitInto(source, sigs[x], factor.key, 0);
+        const next = [];
+        state.ops.forEach((op, i) => {
+          if (i === x) next.push(...sourceOps);
+          else if (i === best.y) next.push(...targetOps);
+          else next.push(op);
+        });
+        state.ops = next;
+        return true;
+      }
+      return false;
+    }
+
     /**
      * Cancels and merges operations that act on the same lines, moving them past
      * operations that provably commute with them. The newest operation is merged into
@@ -618,14 +707,19 @@
               if (!signaturesCommute(sigs[x], sigs[y])) break;
             }
           }
-          if (!best) continue;
-          const kept = state.ops[best.y];
-          const key = countKey(kept);
-          kept[key] += best.count;
-          state.ops.splice(x, 1);
-          if (kept[key] === 0) state.ops.splice(state.ops.indexOf(kept), 1);
-          acted = true;
-          break;
+          if (best) {
+            const kept = state.ops[best.y];
+            const key = countKey(kept);
+            kept[key] += best.count;
+            state.ops.splice(x, 1);
+            if (kept[key] === 0) state.ops.splice(state.ops.indexOf(kept), 1);
+            acted = true;
+            break;
+          }
+          if (mergeFactor(state, sigs, x)) {
+            acted = true;
+            break;
+          }
         }
         if (!acted) break;
         changed = true;
@@ -794,6 +888,18 @@
         const text = name + ' ' + (op.axis === 'x' ? 'flip ' : 'roll ') + way(op.turns) + ' ' + Math.abs(op.turns) * 360 + '°';
         return other ? text + ' (= ' + other + ' ' + way(-op.turns) + ')' : text;
       }
+      if (op.kind === 'block') {
+        const set = new Set(op.set);
+        const of = filter => leaves.filter(filter).map(leaf => leaf.id);
+        const same = list => list.length === set.size && list.every(id => set.has(id));
+        const undoer = same(of(leaf => leaf.riser === 'left')) ? ['Left block', 'left riser']
+          : same(of(leaf => leaf.riser === 'right')) ? ['Right block', 'right riser']
+          : same(of(() => true)) ? ['All lines', 'rig']
+          : [op.set.length + ' lines (' + [...op.set].sort()[0] + '…)', null];
+        const way = op.turns > 0 ? 'clockwise' : 'counterclockwise';
+        const text = undoer[0] + ' twist ' + Math.abs(op.turns) * 360 + '°';
+        return undoer[1] ? text + ' (undo: ' + undoer[1] + ' ' + way + ')' : text + ' ' + way;
+      }
       const [from, to] = op.turns > 0 ? [op.entry, op.exit] : [op.exit, op.entry];
       return name + ' through ' + from.join('|') + ' → ' + to.join('|') + (Math.abs(op.turns) > 1 ? ' ×' + Math.abs(op.turns) : '');
     }
@@ -804,9 +910,11 @@
       const bodies = ['canopy', 'rig', 'left', 'right'];
       const offsets = saved.offsets ?? {};
       if (!['canopy', 'rig'].every(key => Array.isArray(offsets[key]) && offsets[key].length === 3 && offsets[key].every(Number.isFinite))) return false;
-      return saved.ops.every(op => bodies.includes(op.body) && ['lower', 'upper'].includes(op.zone) && Number.isFinite(op.t) && (
+      return saved.ops.every(op => (op.kind === 'block' || bodies.includes(op.body)) && ['lower', 'upper'].includes(op.zone) && Number.isFinite(op.t) && (
         (op.kind === 'twist' && Number.isInteger(op.halfTurns) && op.halfTurns !== 0) ||
         (op.kind === 'flip' && ['x', 'z'].includes(op.axis) && Number.isInteger(op.turns) && op.turns !== 0) ||
+        (op.kind === 'block' && Number.isInteger(op.turns) && op.turns !== 0 && Array.isArray(op.set) && op.set.length > 1 &&
+          op.set.every(id => zoneOf(id) === 'upper')) ||
         (op.kind === 'pass' && Number.isInteger(op.turns) && op.turns !== 0 && [...op.entry, ...op.exit].length === 4 &&
           [...op.entry, ...op.exit].every(id => zoneOf(id) === op.zone))));
     }

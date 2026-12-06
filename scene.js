@@ -1,6 +1,6 @@
 function createUntanglerScene(host, model) {
   const {
-    AmbientLight, BoxGeometry, BufferGeometry, CatmullRomCurve3, Color,
+    AmbientLight, BoxGeometry, BufferGeometry, CatmullRomCurve3, Color, ConeGeometry,
     DirectionalLight, DoubleSide, GridHelper, Group, HemisphereLight,
     Line, LineBasicMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial,
     OrthographicCamera, Raycaster, Scene, SphereGeometry, Spherical, TorusGeometry,
@@ -115,6 +115,7 @@ function createUntanglerScene(host, model) {
   ]));
   const objectTint = new Color();
 
+  const stemBranches = new Map(model.stems.map(stem => [stem.id, stem.leaves]));
   const threads = new Map();
   function makeThread(id, colorToken) {
     const thread = new Line(new BufferGeometry(), new LineBasicMaterial({ transparent: true, opacity: 0.91 }));
@@ -178,9 +179,13 @@ function createUntanglerScene(host, model) {
 
   function updateHighlights() {
     const colors = new Map();
-    selection.entry.forEach(id => id && colors.set(id, selectionColors[0]));
-    selection.exit.forEach(id => id && colors.set(id, selectionColors[1]));
-    if (hovering && !colors.has(hovering)) colors.set(hovering, threads.get(hovering).material.color);
+    const paint = (id, color) => {
+      colors.set(id, color);
+      for (const branch of stemBranches.get(id) ?? []) colors.set(branch, color);
+    };
+    selection.entry.forEach(id => id && paint(id, selectionColors[0]));
+    selection.exit.forEach(id => id && paint(id, selectionColors[1]));
+    if (hovering && !colors.has(hovering)) paint(hovering, threads.get(hovering).material.color);
     for (const [id, line] of threads) line.material.opacity = colors.has(id) ? 1 : 0.91;
     for (const [id, mesh] of highlights) {
       if (colors.has(id)) continue;
@@ -289,10 +294,14 @@ function createUntanglerScene(host, model) {
     cut.visible = Boolean(points);
     if (points) {
       const [from, to] = points.map(toVector);
-      const path = new CatmullRomCurve3([from, to]);
-      const tube = new Mesh(new TubeGeometry(path, 2, 0.018, 6, false), cutMaterial);
-      const head = new Mesh(new SphereGeometry(0.06, 12, 8), cutMaterial);
-      head.position.copy(to);
+      const direction = to.clone().sub(from);
+      const headLength = Math.min(0.34, direction.length() * 0.35);
+      direction.normalize();
+      const base = to.clone().addScaledVector(direction, -headLength);
+      const tube = new Mesh(new TubeGeometry(new CatmullRomCurve3([from, base]), 2, 0.018, 6, false), cutMaterial);
+      const head = new Mesh(new ConeGeometry(0.11, headLength, 16), cutMaterial);
+      head.position.copy(base).addScaledVector(direction, headLength / 2);
+      head.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), direction);
       for (const mesh of [tube, head]) {
         mesh.renderOrder = 3;
         cut.add(mesh);

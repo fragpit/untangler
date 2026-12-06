@@ -64,6 +64,7 @@ test('geometry winds every pair exactly as the operations say, for random sequen
     const state = model.initialState(random() < 0.5);
     const steps = 1 + Math.floor(random() * 6);
     for (let step = 0; step < steps; step++) {
+      if (random() < 0.2) state.connected = !state.connected;
       const object = pick(state.connected ? ['canopy', 'risers'] : ['canopy', 'risers', 'left', 'right']);
       const choice = random();
       if (choice < 0.3) model.addTwist(state, object, pick([-2, -1, 1, 2, 4]));
@@ -218,6 +219,28 @@ test('a move is undone by its opposite move, not by an older equivalent one', ()
   model.addPass(flips, { object: 'risers', entry: ['L-D3', 'L-D4'], exit: ['L-A1', 'L-A2'], t: 0.75 });
   assert.equal(flips.ops.find(op => op.kind === 'pass').turns, 1);
   assertOracle(flips, 'merged passes');
+});
+
+test('a rig flip is undone by turning each detached riser on its own', () => {
+  const state = model.initialState(true);
+  model.addFlip(state, 'risers', 'x', 1);
+  state.connected = false;
+  model.addTwist(state, 'right', -2);
+  assert.deepEqual(state.ops.map(op => op.kind), ['block']);
+  assert.match(model.describe(state.ops[0]), /^Left block twist 360° \(undo: left riser clockwise\)$/);
+  assert.equal([...model.windings(state).lower.keys()].filter(key => key.startsWith('R-')).length, 0);
+  assertOracle(state, 'one riser unwound');
+  assert.ok(model.validState(JSON.parse(JSON.stringify(state))), 'a block twist survives saving and loading');
+  assert.ok(model.evaluate(state).marks[0].position[0] < 0, 'the mark sits next to the left block');
+  model.addTwist(state, 'left', 2);
+  assert.equal(state.ops.length, 0);
+
+  const wrongWay = model.initialState(true);
+  model.addFlip(wrongWay, 'risers', 'x', 1);
+  wrongWay.connected = false;
+  model.addTwist(wrongWay, 'right', 2);
+  assert.equal(wrongWay.ops.length, 2, 'turning the riser the wrong way adds a second twist');
+  assertOracle(wrongWay, 'riser turned the wrong way');
 });
 
 test('every operation gets a numbered mark next to its knot', () => {

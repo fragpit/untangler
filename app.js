@@ -194,7 +194,7 @@
     scene.setCut(complete && !error && !animating ? model.passCut(state, request) : null);
     if (!animating) {
       let message = 'Choose the entry and exit gaps.';
-      if (complete) message = error || 'Entry ' + request.entry.join('|') + ', exit ' + request.exit.join('|') + '. The bar in the scene shows the path, the ball marks the exit.';
+      if (complete) message = error || 'Entry ' + request.entry.join('|') + ', exit ' + request.exit.join('|') + '. The arrow in the scene shows the path from the entry to the exit.';
       else if (gaps.some(Boolean)) message = 'Choose ' + gaps.filter(id => !id).length + ' more line(s).';
       byId('pass-message').textContent = finishedMessage || message;
     }
@@ -586,10 +586,13 @@
       const id = scene.pickLine(event);
       if (id) {
         const index = gaps.indexOf(id);
+        const stemOf = line => model.strand(line)?.stem;
+        const related = gaps.findIndex(other => other && (stemOf(id) === other || stemOf(other) === id));
         if (index >= 0) {
           setGap(index, '');
           nextPick = index;
-        } else setGap(nextPick, id);
+        } else if (related >= 0) setGap(related, id);
+        else setGap(nextPick, id);
       }
     }
     finishGesture();
