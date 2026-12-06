@@ -55,7 +55,7 @@
         }
         leaves.push({ id: prefix + 'UBR' + (i + 1), stem: prefix + 'LBR', riser, group: 'brake', u: side * (7 - i) / 7, v: 1 });
       }
-      stems.push({ id: prefix + 'LBR', riser, link: 'rear', group: 'brake', anchor: [side * (riserX + 0.2), -linkZ] });
+      stems.push({ id: prefix + 'LBR', riser, link: 'rear', group: 'brake', anchor: [side * riserX, -linkZ - 0.09] });
     }
     return {
       id: 'horizon150', groups, stems, leaves,
@@ -1091,6 +1091,58 @@
       return name + ' through ' + from.join('|') + ' → ' + to.join('|') + (Math.abs(op.turns) > 1 ? ' ×' + Math.abs(op.turns) : '');
     }
 
+    function randomRequest(state, random) {
+      const pick = list => list[Math.floor(random() * list.length)];
+      const object = pick(state.connected ? ['canopy', 'risers'] : ['canopy', 'risers', 'left', 'right']);
+      const kind = random();
+      if (kind < 0.25) return { kind: 'twist', object, halfTurns: pick([-2, -1, 1, 2]) };
+      if (kind < 0.5) return { kind: 'flip', object, axis: pick(['x', 'z']), turns: pick([-1, 1]) };
+      const zone = pick(['lower', 'upper']);
+      const body = motionBody(state, object);
+      const pool = strands[zone].filter(line => isWhole(body) || line.riser === body).map(line => line.id);
+      const range = lineRange(zone);
+      const t = range.min + random() * (range.max - range.min);
+      if (random() < 0.5) {
+        const lines = [...new Set(Array.from({ length: 1 + Math.floor(random() * 3) }, () => pick(pool)))];
+        return { kind: 'pass', request: { object, mode: 'split', lines, reverse: random() < 0.5, t } };
+      }
+      return { kind: 'pass', request: { object, entry: [pick(pool), pick(pool)], exit: [pick(pool), pick(pool)], t } };
+    }
+
+    /**
+     * Replaces the journal with a random tangle of the given number of valid moves. A move
+     * that would cancel or merge with an earlier one is drawn again, so every move adds a
+     * knot. The moves stay in the action history, marked as one group.
+     */
+    function randomTangle(state, steps, random = Math.random) {
+      state.ops = [];
+      state.log = [];
+      state.seq = 0;
+      let made = 0;
+      for (let attempt = 0; made < steps && attempt < steps * 60; attempt++) {
+        const move = randomRequest(state, random);
+        if (move.kind === 'pass' && validatePass(state, move.request)) continue;
+        const before = structuredClone({ ops: state.ops, log: state.log, seq: state.seq });
+        const result = move.kind === 'twist' ? addTwist(state, move.object, move.halfTurns)
+          : move.kind === 'flip' ? addFlip(state, move.object, move.axis, move.turns)
+            : addPass(state, move.request);
+        if (result.op) {
+          made++;
+          continue;
+        }
+        Object.assign(state, before);
+      }
+      const ops = prepare(state);
+      const group = 'random';
+      for (const entry of state.log) {
+        const own = ops.filter((op, i) => state.ops[i].seq === entry.n).flatMap(signature);
+        entry.active = true;
+        entry.group = group;
+        entry.remaining = Object.fromEntries(own.map(factor => [factor.key, factor.value]));
+      }
+      return made;
+    }
+
     /** Checks that a saved state uses only known lines and well formed operations. */
     function validState(saved) {
       if (!saved || saved.version !== 3 || typeof saved.connected !== 'boolean' || !Array.isArray(saved.ops)) return false;
@@ -1114,7 +1166,7 @@
       config, stems, leaves, groups: config.groups, zones: ZONES, forkT: T_FORK,
       canopyPoint, initialState, motionBody, zoneOf, strand, lineRange, twistPreview,
       addTwist, addFlip, addPass, validatePass, passCut, evaluate, sectionAt, windings, measure, describe, validState,
-      simplify, tidy,
+      simplify, tidy, randomTangle,
     };
   }
 

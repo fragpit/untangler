@@ -282,6 +282,25 @@ test('a body passed between chosen lines and the rest leaves the chosen lines ou
   assert.ok(model.passCut(model.initialState(true), { object: 'risers', mode: 'split', lines: ['L-LBR'], t: 0.25 }));
 });
 
+test('a random tangle makes the chosen number of valid moves and keeps them as a history group', () => {
+  let seed = 19;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (const [connected, steps] of [[true, 1], [true, 5], [false, 8], [true, 12]]) {
+    const state = model.initialState(connected);
+    model.addFlip(state, 'canopy', 'x', 1);
+    const made = model.randomTangle(state, steps, random);
+    assert.equal(made, steps);
+    assert.ok(state.ops.length > 0);
+    assert.equal(state.log.length, steps, 'every generated move stays in the history');
+    assert.ok(state.log.every(entry => entry.group === 'random' && entry.active));
+    assertOracle(state, 'random tangle of ' + steps);
+    assert.ok(model.validState(JSON.parse(JSON.stringify(state))));
+    model.addTwist(state, 'canopy', 2);
+    assert.equal(state.log.at(-1).n, steps + 1, 'the next move continues the numbering');
+    assert.equal(state.log.at(-1).group, undefined);
+  }
+});
+
 test('every knot is marked with the total angle of its twist', () => {
   const state = model.initialState(true);
   model.addFlip(state, 'risers', 'x', 2);

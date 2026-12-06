@@ -86,8 +86,9 @@ function createUntanglerScene(host, model) {
     add(new Mesh(new BoxGeometry(0.146, 0.20, 0.013), accent), [0, 0.12, 0.043]);
     const buckle = add(new Mesh(new TorusGeometry(0.131, 0.033, 8, 20), metal), [0, -0.69, 0]);
     buckle.scale.y = 1.28;
-    const handle = add(new Mesh(new TorusGeometry(0.145, 0.036, 8, 24), fabric), [side * 0.241, -0.155, 0.04]);
-    handle.scale.y = 1.19;
+    const toggle = add(new Mesh(new TorusGeometry(0.1, 0.03, 8, 24), fabric), [0, 0.135, -0.205]);
+    toggle.scale.y = 1.35;
+    toggle.rotation.x = -0.30;
     return group;
   }
 

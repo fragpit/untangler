@@ -251,6 +251,11 @@ select {
 .ops-list .op-number { color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 640; }
 .ops-list li.cancelled { background: transparent; border-style: dashed; color: var(--muted); }
 .ops-list li.cancelled span:last-child { text-decoration: line-through; }
+.ops-list li.group { display: block; padding: 0; background: transparent; }
+.ops-list li.group summary { cursor: pointer; padding: 6px 8px; font-weight: 640; color: var(--ink); border-radius: 6px; }
+.ops-list li.group summary:hover { background: var(--hover); }
+.ops-list li.group.cancelled summary { color: var(--muted); text-decoration: line-through; }
+.ops-list li.group .ops-list { padding: 2px 4px 6px 12px; }
 .ops-list li.empty { grid-template-columns: 1fr; color: var(--muted); background: transparent; border-style: dashed; }
 .primary-button {
   width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -299,3 +304,22 @@ select {
 .maneuver { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 5px; margin-top: 6px; }
 .maneuver span { font-size: 12px; font-weight: 640; }
 .maneuver .button { justify-content: center; min-width: 54px; }
+
+.dialog {
+  width: min(340px, calc(100vw - 32px)); padding: 18px 18px 16px; border: 1px solid var(--rule); border-radius: 12px;
+  background: var(--paper); color: var(--ink); box-shadow: 0 18px 48px #0006;
+}
+.dialog::backdrop { background: #0008; }
+.dialog .support-text { margin: 0 0 14px; }
+.stepper { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; font-size: 13px; color: var(--muted); }
+.stepper .button { width: 34px; height: 34px; padding: 0; font-size: 18px; }
+.stepper output { min-width: 34px; text-align: center; font-size: 20px; font-weight: 700; color: var(--ink); }
+.share-link { display: block; margin-bottom: 16px; }
+.share-link > span:first-child { display: block; margin-bottom: 5px; font-size: 12px; font-weight: 640; }
+.share-row { display: flex; gap: 6px; }
+.share-row input {
+  flex: 1; min-width: 0; padding: 6px 8px; font-size: 12px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--field); color: var(--ink);
+}
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.dialog-actions .primary-button { width: auto; min-width: 120px; }

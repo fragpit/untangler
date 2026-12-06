@@ -51,8 +51,14 @@
         <h1>PD Horizon 150</h1>
       </div>
       <div class="history">
-        <button type="button" class="button" id="undo" disabled>
+        <button type="button" class="button" id="random" title="Make a random tangle to untangle">
+          <span class="history-icon" aria-hidden="true">⚄</span> Generate random
+        </button>
+        <button type="button" class="button" id="undo" disabled title="Undo (⌘Z / Ctrl+Z)">
           <span class="history-icon" aria-hidden="true">↶</span> Undo
+        </button>
+        <button type="button" class="button" id="redo" disabled title="Redo (⇧⌘Z / Ctrl+Y)">
+          <span class="history-icon" aria-hidden="true">↷</span> Redo
         </button>
         <button type="button" class="button" id="reset" disabled>
           <span class="history-icon" aria-hidden="true">↺</span> Reset
@@ -175,5 +181,29 @@
 
     <p class="model-note">Training model based on the HZ-150 line trim chart. Canopy shape and cascade junction heights are schematic. Every line crossing comes from the operations list.</p>
   </main>
+
+  <dialog class="dialog" id="random-dialog" aria-labelledby="random-title">
+    <form method="dialog">
+      <h2 id="random-title">Random tangle</h2>
+      <p class="support-text">Choose how many random moves to make. The current lines are replaced; Undo brings them back.</p>
+      <div class="stepper" role="group" aria-label="Number of moves">
+        <button type="button" class="button" id="steps-minus" aria-label="Fewer moves">−</button>
+        <output id="steps-value" aria-live="polite">5</output>
+        <button type="button" class="button" id="steps-plus" aria-label="More moves">+</button>
+        <span>moves</span>
+      </div>
+      <label class="share-link">
+        <span>Share a link: each opening makes a new random tangle</span>
+        <span class="share-row">
+          <input type="text" id="share-link" readonly aria-label="Link to this random tangle">
+          <button type="button" class="button" id="copy-link">Copy link</button>
+        </span>
+      </label>
+      <div class="dialog-actions">
+        <button type="submit" class="button" value="cancel">Cancel</button>
+        <button type="submit" class="primary-button" value="generate" id="steps-generate"><span>Generate</span><span aria-hidden="true">→</span></button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

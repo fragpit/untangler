@@ -18,6 +18,10 @@
   const clearButton = byId('clear-gaps');
   const resetButton = byId('reset');
   const undoButton = byId('undo');
+  const redoButton = byId('redo');
+  const randomButton = byId('random');
+  const randomDialog = byId('random-dialog');
+  const stepsValue = byId('steps-value');
   const opsList = byId('ops-list');
   const tip = byId('line-tip');
   const hint = {
@@ -77,6 +81,36 @@
   }
   window.addEventListener('pagehide', save);
 
+  function seededRandom(seed) {
+    let value = seed >>> 0;
+    return () => {
+      value = (value + 0x6d2b79f5) >>> 0;
+      let mixed = Math.imul(value ^ (value >>> 15), 1 | value);
+      mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+      return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function shareLink(steps) {
+    const url = new URL(window.location.href);
+    url.search = '';
+    url.hash = '';
+    url.searchParams.set('random', steps);
+    return url.toString();
+  }
+
+  let sharedMessage = '';
+  const query = new URLSearchParams(window.location.search);
+  if (query.has('random')) {
+    const steps = Math.min(20, Math.max(1, Number.parseInt(query.get('random'), 10) || 5));
+    const seed = Number.parseInt(query.get('seed'), 10);
+    state = model.initialState(true);
+    const made = model.randomTangle(state, steps, Number.isFinite(seed) ? seededRandom(seed) : Math.random);
+    dirty = true;
+    sharedMessage = 'Opened a random tangle of ' + made + (made === 1 ? ' move' : ' moves') + '. Untangle it!';
+    window.history.replaceState(null, '', window.location.pathname);
+  }
+
   let object = 'canopy';
   let mode = 'direct';
   let gaps = ['', '', '', ''];
@@ -84,8 +118,9 @@
   let animating = false;
   let gesture = null;
   let preview = null;
-  let finishedMessage = '';
+  let finishedMessage = sharedMessage;
   const history = [];
+  const future = [];
 
   function appendLegend(label, color) {
     const item = document.createElement('span');
@@ -145,7 +180,24 @@
 
   function updateHistory() {
     undoButton.disabled = animating || history.length === 0;
+    redoButton.disabled = animating || future.length === 0;
+    randomButton.disabled = animating;
     resetButton.disabled = animating || !dirty;
+  }
+
+  const openGroups = new Set();
+
+  function historyRow(entry) {
+    const item = document.createElement('li');
+    item.classList.toggle('cancelled', !entry.active);
+    const number = document.createElement('span');
+    number.className = 'op-number';
+    number.textContent = '#' + entry.n;
+    const label = document.createElement('span');
+    label.textContent = entry.text;
+    item.append(number, label);
+    if (!entry.active) item.title = 'Undone by a later operation';
+    return item;
   }
 
   function renderOpsList() {
@@ -158,16 +210,33 @@
       opsList.append(empty);
       return;
     }
-    for (const entry of log) {
+    for (let i = 0; i < log.length; i++) {
+      const entry = log[i];
+      if (!entry.group) {
+        opsList.append(historyRow(entry));
+        continue;
+      }
+      const members = [];
+      while (i < log.length && log[i].group === entry.group) members.push(log[i++]);
+      i--;
       const item = document.createElement('li');
-      item.classList.toggle('cancelled', !entry.active);
-      const number = document.createElement('span');
-      number.className = 'op-number';
-      number.textContent = '#' + entry.n;
-      const label = document.createElement('span');
-      label.textContent = entry.text;
-      item.append(number, label);
-      if (!entry.active) item.title = 'Undone by a later operation';
+      item.className = 'group';
+      item.classList.toggle('cancelled', members.every(member => !member.active));
+      const details = document.createElement('details');
+      details.open = openGroups.has(entry.group);
+      details.addEventListener('toggle', () => {
+        if (details.open) openGroups.add(entry.group);
+        else openGroups.delete(entry.group);
+      });
+      const summary = document.createElement('summary');
+      const left = members.filter(member => member.active).length;
+      summary.textContent = 'Random tangle, ' + members.length + (members.length === 1 ? ' move' : ' moves') +
+        (left === members.length ? '' : ' · ' + left + ' left');
+      const list = document.createElement('ol');
+      list.className = 'ops-list';
+      for (const member of members) list.append(historyRow(member));
+      details.append(summary, list);
+      item.append(details);
       opsList.append(item);
     }
   }
@@ -217,6 +286,7 @@
 
   function recordEdit() {
     history.push({ state: structuredClone(state), dirty });
+    future.length = 0;
     if (history.length > 50) history.shift();
     dirty = true;
     finishedMessage = '';
@@ -404,15 +474,73 @@
     if (animating || !history.length) return;
     gesture = null;
     preview = null;
+    future.push({ state: structuredClone(state), dirty });
     ({ state, dirty } = history.pop());
     finishedMessage = 'Last change undone.';
     refresh();
     save();
   }
+  function redo() {
+    if (animating || !future.length) return;
+    gesture = null;
+    preview = null;
+    history.push({ state: structuredClone(state), dirty });
+    ({ state, dirty } = future.pop());
+    finishedMessage = 'Change redone.';
+    refresh();
+    save();
+  }
+
+  let randomSteps = 5;
+  function setRandomSteps(value) {
+    randomSteps = Math.min(20, Math.max(1, value));
+    stepsValue.value = randomSteps;
+    byId('steps-minus').disabled = randomSteps <= 1;
+    byId('steps-plus').disabled = randomSteps >= 20;
+    byId('share-link').value = shareLink(randomSteps);
+  }
+  byId('copy-link').addEventListener('click', async () => {
+    const field = byId('share-link');
+    try {
+      await navigator.clipboard.writeText(field.value);
+      byId('copy-link').textContent = 'Copied';
+    } catch {
+      field.select();
+      byId('copy-link').textContent = 'Press ⌘C';
+    }
+  });
+  byId('steps-minus').addEventListener('click', () => setRandomSteps(randomSteps - 1));
+  byId('steps-plus').addEventListener('click', () => setRandomSteps(randomSteps + 1));
+  randomButton.addEventListener('click', () => {
+    if (animating) return;
+    byId('copy-link').textContent = 'Copy link';
+    setRandomSteps(randomSteps);
+    randomDialog.returnValue = '';
+    randomDialog.showModal();
+    byId('steps-generate').focus();
+  });
+  randomDialog.addEventListener('close', () => {
+    if (randomDialog.returnValue !== 'generate') return;
+    openGroups.clear();
+    gesture = null;
+    preview = null;
+    recordEdit();
+    const made = model.randomTangle(state, randomSteps);
+    finishedMessage = 'Made a random tangle of ' + made + (made === 1 ? ' move' : ' moves') + '. Untangle it!';
+    refresh();
+    save();
+  });
+
   undoButton.addEventListener('click', undo);
+  redoButton.addEventListener('click', redo);
   window.addEventListener('keydown', event => {
-    if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.code !== 'KeyZ') return;
-    if (!animating && history.length) {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+    const wantsRedo = (event.code === 'KeyZ' && event.shiftKey) || (event.code === 'KeyY' && !event.shiftKey);
+    const wantsUndo = event.code === 'KeyZ' && !event.shiftKey;
+    if (wantsRedo && !animating && future.length) {
+      event.preventDefault();
+      redo();
+    } else if (wantsUndo && !animating && history.length) {
       event.preventDefault();
       undo();
     }
