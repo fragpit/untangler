@@ -80,7 +80,7 @@
 
 - Весь интерфейс только на английском, включая подсказки, статусы и ошибки.
   Используй термины **canopy**, **risers**, **rig**, **line twists**,
-  **lower lines**, **upper lines**, **steering lines**.
+  **lower lines**, **upper lines**, **brake lines** (не steering lines).
 - **Risers connected** включён по умолчанию. Соединённые свободники и ранец
   вращаются и продеваются как одно тело **Rig**. Снятая галочка даёт отдельные
   свободники и тело **Both risers**.
@@ -113,18 +113,17 @@
 
 ## Деплой
 
-- Сайт публикуется на Cloudflare Pages, проект `untangler`, из GitHub
-  Actions. GitHub Pages не используется.
-- [.github/workflows/ci.yml](.github/workflows/ci.yml) на каждый push в любую
-  ветку гоняет тесты и выкладывает статические файлы без сборки: `main` - в
-  production, остальные ветки - в превью `<ветка>.<проект>.pages.dev`. Проект
-  создаётся автоматически при первом деплое.
+- Сайт публикуется на Cloudflare Pages, проект `untangler`, как в
+  `acro-routine-builder`: проект подключён к GitHub-репозиторию на стороне
+  Cloudflare и сам выкладывает каждую ветку без сборки, из корня репозитория.
+  `main` - production, остальные ветки - превью `<ветка>.<проект>.pages.dev`.
+  GitHub Pages не используется.
+- [.github/workflows/ci.yml](.github/workflows/ci.yml) только гоняет тесты на
+  каждый push.
 - [.github/workflows/cleanup-cloudflare-pages.yml](.github/workflows/cleanup-cloudflare-pages.yml)
   удаляет превью ветки при её удалении или закрытии pull request, вручную - с
-  именем ветки. Скрипт перенесён из `acro-routine-builder`.
-- Нужны секреты `CF_ACCOUNT_ID` и `CF_PAGES_API_TOKEN` (Cloudflare Pages Edit)
-  и переменная `CF_PAGES_ENABLED=true`. Без переменной деплой и очистка
-  пропускаются, тесты работают.
+  именем ветки. Ему нужны секреты `CF_ACCOUNT_ID`, `CF_PAGES_API_TOKEN`
+  (Cloudflare Pages Edit) и переменная `CF_PAGES_CLEANUP_ENABLED=true`.
 - Папка `Докс/` с чужими PDF не публикуется и не коммитится.
 
 ## Код и проверки

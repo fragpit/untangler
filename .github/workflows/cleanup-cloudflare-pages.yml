@@ -28,7 +28,7 @@ jobs:
   cleanup:
     runs-on: ubuntu-latest
     if: >
-      vars.CF_PAGES_ENABLED == 'true' &&
+      vars.CF_PAGES_CLEANUP_ENABLED == 'true' &&
       (
         github.event_name == 'workflow_dispatch' ||
         (github.event_name == 'delete' && github.event.ref_type == 'branch') ||

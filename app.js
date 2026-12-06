@@ -100,7 +100,7 @@
       select.append(optgroup);
     }
   }
-  const lowerGroups = { AB: 'Lower A/B lines', CD: 'Lower C/D lines', steering: 'Lower steering lines' };
+  const lowerGroups = { AB: 'Lower A/B lines', CD: 'Lower C/D lines', brake: 'Lower brake lines' };
   for (const [key, label] of Object.entries(lowerGroups)) {
     appendOptions(label, '--line-lower', model.stems.filter(stem => stem.group === key));
   }

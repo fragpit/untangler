@@ -34,7 +34,7 @@
       B: { label: 'B lines', color: '--line-b' },
       C: { label: 'C lines', color: '--line-c' },
       D: { label: 'D lines', color: '--line-d' },
-      steering: { label: 'Steering lines', color: '--line-steering' },
+      brake: { label: 'Brake lines', color: '--line-brake' },
     };
     const riserX = 0.95;
     const linkZ = 0.16;
@@ -53,9 +53,9 @@
             group: label, u: side * (2 * i + 1) / 7, v: rowPositions[row],
           });
         }
-        leaves.push({ id: prefix + 'UST' + (i + 1), stem: prefix + 'LST', riser, group: 'steering', u: side * (7 - i) / 7, v: 1 });
+        leaves.push({ id: prefix + 'UBR' + (i + 1), stem: prefix + 'LBR', riser, group: 'brake', u: side * (7 - i) / 7, v: 1 });
       }
-      stems.push({ id: prefix + 'LST', riser, link: 'rear', group: 'steering', anchor: [side * (riserX + 0.2), -linkZ] });
+      stems.push({ id: prefix + 'LBR', riser, link: 'rear', group: 'brake', anchor: [side * (riserX + 0.2), -linkZ] });
     }
     return {
       id: 'horizon150', groups, stems, leaves,
@@ -403,7 +403,7 @@
       const poses = {};
       for (const riser of ['left', 'right']) {
         const front = stems.flatMap((stem, i) => stem.riser === riser && stem.link === 'front' ? [i] : []);
-        const rear = stems.flatMap((stem, i) => stem.riser === riser && stem.link === 'rear' && stem.group !== 'steering' ? [i] : []);
+        const rear = stems.flatMap((stem, i) => stem.riser === riser && stem.link === 'rear' && stem.group !== 'brake' ? [i] : []);
         const f = mean(bottom, front);
         const r = mean(bottom, rear);
         poses[riser] = {

@@ -143,7 +143,7 @@ test('a riser passed between its rows twists the front row and the rear row in o
   const result = model.addPass(state, { object: 'left', entry: ['L-AB4', 'L-CD4'], exit: ['L-AB1', 'L-CD1'], t: 0.25 });
   assert.ok(result.op, result.error);
   const front = ['L-AB1', 'L-AB2', 'L-AB3', 'L-AB4'];
-  const rear = ['L-CD1', 'L-CD2', 'L-CD3', 'L-CD4', 'L-LST'];
+  const rear = ['L-CD1', 'L-CD2', 'L-CD3', 'L-CD4', 'L-LBR'];
   const [frontTurns, rearTurns] = zoneSigns(state, 'lower', [front, rear]);
   assert.equal(new Set(frontTurns).size, 1);
   assert.equal(new Set(rearTurns).size, 1);
@@ -160,7 +160,7 @@ test('entering through the front row and leaving between the rows splits the lin
   const result = model.addPass(state, { object: 'left', entry: ['L-AB1', 'L-AB2'], exit: ['L-AB4', 'L-CD4'], t: 0.25 });
   assert.ok(result.op, result.error);
   const enclosed = ['L-AB2', 'L-AB3', 'L-AB4'];
-  const rest = ['L-AB1', 'L-CD1', 'L-CD2', 'L-CD3', 'L-CD4', 'L-LST'];
+  const rest = ['L-AB1', 'L-CD1', 'L-CD2', 'L-CD3', 'L-CD4', 'L-LBR'];
   const [inside, outside] = zoneSigns(state, 'lower', [enclosed, rest]);
   assert.equal(new Set(inside).size, 1);
   assert.equal(new Set(outside).size, 1);
