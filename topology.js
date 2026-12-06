@@ -5,6 +5,7 @@
   const T_FORK = 0.45;
   const ZONES = { lower: [0.03, 0.42], upper: [0.5, 0.95] };
   const SLAB_WIDTH = 0.05;
+  const MAX_SLAB = 0.25;
   const BASE_SAMPLES = 100;
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
   const smooth = x => x * x * (3 - 2 * x);
@@ -166,8 +167,8 @@
         const list = ops.filter(op => op.zone === zone);
         if (!list.length) continue;
         const [z0, z1] = ZONES[zone];
-        const gap = Math.min(2.4 * SLAB_WIDTH, (z1 - z0) / list.length);
-        const width = Math.min(SLAB_WIDTH, gap);
+        const width = Math.min(MAX_SLAB, (z1 - z0) / list.length);
+        const gap = width;
         const centers = list.map(op => clamp(op.t ?? (z0 + z1) / 2, z0 + gap / 2, z1 - gap / 2));
         for (let i = 1; i < centers.length; i++) centers[i] = Math.max(centers[i], centers[i - 1] + gap);
         if (centers.at(-1) > z1 - gap / 2) {
@@ -281,11 +282,11 @@
     }
 
     function pinchOf(p) {
-      return smooth(clamp(p / 0.25, 0, 1)) - smooth(clamp((p - 0.75) / 0.25, 0, 1));
+      return smooth(clamp(p / 0.15, 0, 1)) - smooth(clamp((p - 0.85) / 0.15, 0, 1));
     }
 
     function applyTwist(op, cfg, zone, p) {
-      const angle = opAngle(op) * smooth(clamp((p - 0.25) / 0.5, 0, 1));
+      const angle = opAngle(op) * smooth(clamp((p - 0.15) / 0.7, 0, 1));
       const pinch = pinchOf(p);
       if (Math.abs(angle) < 1e-12 && pinch < 1e-12) return;
       const list = members(op.body, zone);
@@ -408,7 +409,7 @@
       }
       const inner = clamp((s - 0.15) / 0.7, 0, 1);
       const shrink = pinchOf(inner);
-      const turn = smooth(clamp((inner - 0.25) / 0.5, 0, 1));
+      const turn = smooth(clamp((inner - 0.15) / 0.7, 0, 1));
       if (op.kind === 'block') {
         const list = op.clusters[0].members;
         if (list.length < 2) return;
@@ -458,8 +459,8 @@
     }
 
     function samplesFor(op) {
-      if (op.kind === 'twist') return 8 + 12 * Math.ceil(Math.abs(opAngle(op)) / Math.PI);
-      return 16 + 60 * Math.abs(op.turns);
+      if (op.kind === 'twist') return 16 + 24 * Math.ceil(Math.abs(opAngle(op)) / Math.PI);
+      return 24 + 96 * Math.abs(op.turns);
     }
 
     function sampleTimes(ops, zone) {
@@ -1149,7 +1150,7 @@
 
     const LEVELS = {
       1: 'AFF',
-      2: 'Experienced (200 jumps)',
+      2: 'Living Legend (200 jumps)',
       3: 'Nightmare',
     };
 
@@ -1198,7 +1199,7 @@
 
     /**
      * Replaces the journal with a random tangle of the given number of valid moves for a
-     * difficulty level (1 AFF, 2 Experienced, 3 Nightmare). A move that would undo turns
+     * difficulty level (1 AFF, 2 Living Legend, 3 Nightmare). A move that would undo turns
      * instead of adding them is drawn again. The moves stay in the history as one group.
      */
     function complexity(state) {
