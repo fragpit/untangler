@@ -3,22 +3,30 @@ const test = require('node:test');
 const { createModel, horizon150 } = require('./topology.js');
 
 const model = createModel(horizon150());
-const baseline = {
-  true: model.evaluate(model.initialState(true)),
-  false: model.evaluate(model.initialState(false)),
-};
-const baseTurns = Object.fromEntries(Object.entries(baseline).map(([key, evaluation]) => [key, {
-  lower: model.measure(evaluation, 'lower'),
-  upper: model.measure(evaluation, 'upper'),
-}]));
-
-function geometricTurns(state, zone) {
-  const measured = model.measure(model.evaluate(state), zone);
-  const base = baseTurns[state.connected][zone].turns;
-  const turns = new Map();
-  for (const [key, value] of measured.turns) turns.set(key, value - base.get(key));
-  return { turns, closest: measured.closest };
+function oracleFor(model) {
+  const baseTurns = Object.fromEntries([true, false].map(connected => {
+    const evaluation = model.evaluate(model.initialState(connected));
+    return [connected, { lower: model.measure(evaluation, 'lower'), upper: model.measure(evaluation, 'upper') }];
+  }));
+  return (state, label) => {
+    const algebra = model.windings(state);
+    const fractional = state.ops.some(op => op.kind === 'twist' && (op.body === 'left' || op.body === 'right') && op.halfTurns % 2);
+    for (const zone of ['lower', 'upper']) {
+      const measured = model.measure(model.evaluate(state), zone);
+      const base = baseTurns[state.connected][zone].turns;
+      assert.ok(measured.closest > 1e-3, `${label}: ${zone} lines come within ${measured.closest}`);
+      for (const [key, total] of measured.turns) {
+        const value = total - base.get(key);
+        const expected = algebra[zone].get(key) ?? 0;
+        const error = Math.abs(value - expected);
+        if (fractional) assert.ok(error < 0.5, `${label}: ${zone} ${key} geometry ${value} vs algebra ${expected}`);
+        else assert.ok(error < 1e-6, `${label}: ${zone} ${key} geometry ${value} vs algebra ${expected}`);
+      }
+    }
+  };
 }
+
+const assertOracle = oracleFor(model);
 
 function pairsOf(ids) {
   const pairs = [];
@@ -28,19 +36,30 @@ function pairsOf(ids) {
   return pairs;
 }
 
-function assertOracle(state, label) {
-  const algebra = model.windings(state);
-  const fractional = state.ops.some(op => op.kind === 'twist' && (op.body === 'left' || op.body === 'right') && op.halfTurns % 2);
-  for (const zone of ['lower', 'upper']) {
-    const { turns, closest } = geometricTurns(state, zone);
-    assert.ok(closest > 1e-3, `${label}: ${zone} lines come within ${closest}`);
-    for (const [key, value] of turns) {
-      const expected = algebra[zone].get(key) ?? 0;
-      const error = Math.abs(value - expected);
-      if (fractional) assert.ok(error < 0.5, `${label}: ${zone} ${key} geometry ${value} vs algebra ${expected}`);
-      else assert.ok(error < 1e-6, `${label}: ${zone} ${key} geometry ${value} vs algebra ${expected}`);
+function randomSequence(model, random) {
+  const pick = list => list[Math.floor(random() * list.length)];
+  const state = model.initialState(random() < 0.5);
+  const steps = 1 + Math.floor(random() * 6);
+  for (let step = 0; step < steps; step++) {
+    if (random() < 0.2) state.connected = !state.connected;
+    const object = pick(state.connected ? ['canopy', 'risers'] : ['canopy', 'risers', 'left', 'right']);
+    const choice = random();
+    if (choice < 0.3) model.addTwist(state, object, pick([-2, -1, 1, 2, 4]));
+    else if (choice < 0.55) model.addFlip(state, object, pick(['x', 'z']), pick([-1, 1, 2]));
+    else {
+      const zone = pick(['lower', 'upper']);
+      const body = model.motionBody(state, object);
+      const pool = (zone === 'lower' ? model.stems : model.leaves)
+        .filter(line => body === 'canopy' || body === 'rig' || line.riser === body).map(line => line.id);
+      const range = model.lineRange(zone);
+      const t = range.min + random() * (range.max - range.min);
+      const request = random() < 0.35
+        ? { object, mode: 'split', lines: [...new Set([pick(pool), pick(pool), pick(pool)].slice(0, 1 + Math.floor(random() * 3)))], reverse: random() < 0.5, t }
+        : { object, entry: [pick(pool), pick(pool)], exit: [pick(pool), pick(pool)], t };
+      model.addPass(state, request);
     }
   }
+  return state;
 }
 
 function zoneSigns(state, zone, groups) {
@@ -59,30 +78,28 @@ test('the untangled layout keeps every line apart and has no windings', () => {
 test('geometry winds every pair exactly as the operations say, for random sequences', () => {
   let seed = 7;
   const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  const pick = list => list[Math.floor(random() * list.length)];
   for (let run = 0; run < 120; run++) {
-    const state = model.initialState(random() < 0.5);
-    const steps = 1 + Math.floor(random() * 6);
-    for (let step = 0; step < steps; step++) {
-      if (random() < 0.2) state.connected = !state.connected;
-      const object = pick(state.connected ? ['canopy', 'risers'] : ['canopy', 'risers', 'left', 'right']);
-      const choice = random();
-      if (choice < 0.3) model.addTwist(state, object, pick([-2, -1, 1, 2, 4]));
-      else if (choice < 0.55) model.addFlip(state, object, pick(['x', 'z']), pick([-1, 1, 2]));
-      else {
-        const zone = pick(['lower', 'upper']);
-        const body = model.motionBody(state, object);
-        const pool = (zone === 'lower' ? model.stems : model.leaves)
-          .filter(line => body === 'canopy' || body === 'rig' || line.riser === body).map(line => line.id);
-        const range = model.lineRange(zone);
-        const t = range.min + random() * (range.max - range.min);
-        const request = random() < 0.35
-          ? { object, mode: 'split', lines: [...new Set([pick(pool), pick(pool), pick(pool)].slice(0, 1 + Math.floor(random() * 3)))], reverse: random() < 0.5, t }
-          : { object, entry: [pick(pool), pick(pool)], exit: [pick(pool), pick(pool)], t };
-        model.addPass(state, request);
-      }
-    }
+    const state = randomSequence(model, random);
     assertOracle(state, 'run ' + run + ' ' + state.ops.map(model.describe).join(', '));
+  }
+});
+
+test('a wider canopy spreads the lines without changing how they wind', () => {
+  for (const canopyScale of [1.15, 1.6]) {
+    const wide = createModel({ ...horizon150(), canopyScale });
+    const check = oracleFor(wide);
+    for (const leaf of wide.leaves) {
+      const narrow = model.leaves.find(line => line.id === leaf.id);
+      assert.ok(Math.abs(leaf.top[0] - canopyScale * narrow.top[0]) < 1e-9, leaf.id);
+      assert.ok(Math.abs(leaf.top[2] - canopyScale * narrow.top[2]) < 1e-9, leaf.id);
+      assert.equal(leaf.top[1], narrow.top[1], leaf.id);
+    }
+    let seed = 11;
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let run = 0; run < 40; run++) {
+      const state = randomSequence(wide, random);
+      check(state, `scale ${canopyScale} run ${run} ` + state.ops.map(wide.describe).join(', '));
+    }
   }
 });
 

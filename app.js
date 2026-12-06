@@ -1,6 +1,12 @@
 (() => {
   const topology = UntanglerTopology;
-  const model = topology.createModel(topology.horizon150());
+  const sizeKey = 'untangler.canopyScale';
+  let canopyScale = 1.15;
+  try {
+    const saved = Number(localStorage.getItem(sizeKey));
+    if (saved >= 1 && saved <= 1.6) canopyScale = saved;
+  } catch {}
+  let model = topology.createModel({ ...topology.horizon150(), canopyScale });
   const byId = (id) => document.getElementById(id);
   const viewport = byId('viewport');
   const objectButtons = [...document.querySelectorAll('[data-object]')];
@@ -52,6 +58,7 @@
 
   try {
     scene = createUntanglerScene(viewport, model);
+    scene.setCanopyScale(canopyScale);
   } catch (error) {
     console.error(error);
     const feedback = byId('viewport-error');
@@ -461,6 +468,21 @@
   viewButtons.forEach(button => button.addEventListener('click', () => chooseView(button.dataset.view)));
   selects.forEach((select, index) => select.addEventListener('change', () => setGap(index, select.value)));
   location.addEventListener('input', updateControls);
+  const sizeInput = byId('canopy-size');
+  const sizeValue = byId('canopy-size-value');
+  sizeInput.value = Math.round(canopyScale * 100);
+  sizeValue.value = sizeInput.value + '%';
+  sizeInput.addEventListener('input', () => {
+    canopyScale = Number(sizeInput.value) / 100;
+    sizeValue.value = sizeInput.value + '%';
+    model = topology.createModel({ ...topology.horizon150(), canopyScale });
+    scene.setCanopyScale(canopyScale);
+    show();
+    updateControls();
+  });
+  sizeInput.addEventListener('change', () => {
+    try { localStorage.setItem(sizeKey, String(canopyScale)); } catch {}
+  });
   reverseBox.addEventListener('change', updateControls);
   passModeButtons.forEach(button => button.addEventListener('click', () => choosePassMode(button.dataset.passMode)));
   splitSelect.addEventListener('change', () => {

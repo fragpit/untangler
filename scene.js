@@ -37,6 +37,7 @@ function createUntanglerScene(host, model) {
   const rotation = new Spherical(25, 1.00, 0.33);
   let zoom = 1;
   let framingAspect = null;
+  let canopySpread = 1;
   const ray = new Raycaster();
   ray.params.Line.threshold = 0.10;
   const canopy = new Group();
@@ -346,6 +347,12 @@ function createUntanglerScene(host, model) {
     render();
   }
 
+  function setCanopyScale(scale) {
+    canopy.scale.set(scale, 1, scale);
+    canopySpread = scale;
+    render();
+  }
+
   function setInspected(ids) {
     inspected = [...ids];
     updateHighlights();
@@ -385,7 +392,7 @@ function createUntanglerScene(host, model) {
     const bounds = 6.2 / zoom;
     const frameHeight = framingAspect ? Math.min(height, width / framingAspect) : height;
     const frameWidth = framingAspect ? frameHeight * framingAspect : width;
-    const scale = Math.max(bounds / frameHeight, bounds * 0.92 / frameWidth);
+    const scale = Math.max(bounds / frameHeight, bounds * 0.92 * canopySpread / frameWidth);
     camera.left = -width * scale;
     camera.right = -camera.left;
     camera.top = height * scale;
@@ -523,7 +530,7 @@ function createUntanglerScene(host, model) {
 
   updateTheme();
   return {
-    canvas: renderer.domElement, update, setSelectedObject, setSelection, setInspected, setCut, setArc, setHover, setTilt, showAttachments,
+    canvas: renderer.domElement, update, setSelectedObject, setSelection, setInspected, setCanopyScale, setCut, setArc, setHover, setTilt, showAttachments,
     setView, setFramingAspect, orbit, screenOffset, screenAxes, pan, changeZoom, pickBody, pickLine, updateTheme,
   };
 }

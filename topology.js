@@ -75,9 +75,10 @@
     const indexOf = { lower: stemIndex, upper: leafIndex };
     const linkY = config.riserPose.left[1] + config.linkHeight;
     const origin = config.canopyOrigin;
+    const canopyScale = config.canopyScale ?? 1;
     for (const leaf of leaves) {
       const point = canopyPoint(leaf.u, leaf.v);
-      leaf.top = [point[0] + origin[0], point[1] + origin[1], point[2] + origin[2]];
+      leaf.top = [point[0] * canopyScale + origin[0], point[1] + origin[1], point[2] * canopyScale + origin[2]];
       leaf.stemIndex = stemIndex.get(leaf.stem);
       stems[leaf.stemIndex].leaves.push(leaf.id);
     }
@@ -1259,7 +1260,7 @@
     }
 
     return {
-      config, stems, leaves, groups: config.groups, zones: ZONES, forkT: T_FORK,
+      config, canopyScale, stems, leaves, groups: config.groups, zones: ZONES, forkT: T_FORK,
       canopyPoint, initialState, motionBody, zoneOf, strand, lineRange, twistPreview,
       addTwist, addFlip, addPass, validatePass, passCut, evaluate, sectionAt, windings, measure, describe, validState,
       simplify, tidy, randomTangle, actionGuide, levels: LEVELS,

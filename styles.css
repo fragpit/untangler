@@ -308,6 +308,8 @@ select {
 
 .maneuver { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 5px; margin-top: 6px; }
 .maneuver span { font-size: 12px; font-weight: 640; }
+.canopy-size { display: grid; grid-template-columns: auto minmax(0, 1fr) 38px; align-items: center; gap: 8px; margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--rule); }
+.canopy-size span { font-size: 12px; font-weight: 640; }
 .maneuver .button { justify-content: center; min-width: 54px; }
 
 .dialog {
