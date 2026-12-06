@@ -6,6 +6,8 @@ function createUntanglerScene(host, model) {
     OrthographicCamera, Raycaster, Scene, SphereGeometry, Spherical, TorusGeometry,
     TubeGeometry, Vector2, Vector3, WebGLRenderer,
   } = THREE;
+  const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+  const toVector = point => new Vector3(point[0], point[1], point[2]);
 
   const renderer = new WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
@@ -41,7 +43,6 @@ function createUntanglerScene(host, model) {
   const bodyMeshes = [];
   scene.add(canopy);
 
-  const panels = [];
   const palette = [0xd36d36, 0xf5c391, 0x348687, 0xf4efe0, 0x348687, 0xf5c391, 0xd36d36];
   for (let i = 0; i < 7; i++) {
     const left = -1 + 2 * i / 7;
@@ -50,30 +51,16 @@ function createUntanglerScene(host, model) {
       const geometry = new THREE.PlaneGeometry(1, 1, 10, 8);
       const mesh = new Mesh(geometry, new MeshStandardMaterial({ color, roughness: 0.9, side: DoubleSide }));
       mesh.userData.object = 'canopy';
-      canopy.add(mesh);
-      bodyMeshes.push(mesh);
-      panels.push({ geometry, vertex });
-    }
-    for (const skin of [0, 1]) {
-      surface(palette[i], (x, z, fold) => model.canopyPoint(left + (right - left) * x, z, fold, skin));
-    }
-    for (const edge of i === 6 ? [left, right] : [left]) {
-      surface(0x496466, (skin, z, fold) => model.canopyPoint(edge, z, fold, skin));
-    }
-    surface(0x263c40, (x, skin, fold) => model.canopyPoint(left + (right - left) * x, 0.12, fold, skin));
-  }
-
-  function updateCanopy(fold) {
-    for (const { geometry, vertex } of panels) {
       const { position, uv } = geometry.attributes;
-      for (let i = 0; i < position.count; i++) {
-        const point = vertex(uv.getX(i), uv.getY(i), fold);
-        position.setXYZ(i, point.x, point.y, point.z);
-      }
-      position.needsUpdate = true;
+      for (let k = 0; k < position.count; k++) position.setXYZ(k, ...vertex(uv.getX(k), uv.getY(k)));
       geometry.computeVertexNormals();
       geometry.computeBoundingSphere();
+      canopy.add(mesh);
+      bodyMeshes.push(mesh);
     }
+    for (const skin of [0, 1]) surface(palette[i], (x, z) => model.canopyPoint(left + (right - left) * x, z, skin));
+    for (const edge of i === 6 ? [left, right] : [left]) surface(0x496466, (skin, z) => model.canopyPoint(edge, z, skin));
+    surface(0x263c40, (x, skin) => model.canopyPoint(left + (right - left) * x, 0.12, skin));
   }
 
   function makeRiser(key, side) {
@@ -97,7 +84,7 @@ function createUntanglerScene(host, model) {
       add(new Mesh(new BoxGeometry(0.25, 0.08, 0.08), metal), [0, 0.27, depth]);
     }
     add(new Mesh(new BoxGeometry(0.146, 0.20, 0.013), accent), [0, 0.12, 0.043]);
-    const buckle = add(new Mesh(new TorusGeometry(0.131, 0.033, 8, 20), metal), model.riserAttachment);
+    const buckle = add(new Mesh(new TorusGeometry(0.131, 0.033, 8, 20), metal), [0, -0.69, 0]);
     buckle.scale.y = 1.28;
     const handle = add(new Mesh(new TorusGeometry(0.145, 0.036, 8, 24), fabric), [side * 0.241, -0.155, 0.04]);
     handle.scale.y = 1.19;
@@ -107,6 +94,7 @@ function createUntanglerScene(host, model) {
   const bodies = { canopy, left: makeRiser('left', -1), right: makeRiser('right', 1) };
   const harness = new Group();
   scene.add(harness);
+  bodies.risers = harness;
   const packMaterial = new MeshStandardMaterial({ color: 0x566579, roughness: 0.92 });
   const webbing = new MeshStandardMaterial({ color: 0x384252, roughness: 0.97 });
   const harnessUp = new Vector3(0, 1, 0);
@@ -118,7 +106,7 @@ function createUntanglerScene(host, model) {
     bodyMeshes.push(mesh);
     return mesh;
   }
-  harnessPart([1.08, 1.02, 0.46], model.harnessOffset, packMaterial);
+  harnessPart([1.08, 1.02, 0.46], [0, -0.58, -0.16], packMaterial);
   harnessPart([1.01, 0.39, 0.08], [0, -0.33, -0.40], webbing);
   harnessPart([0.95, 0.12, 0.08], [0, -0.89, 0.08], webbing);
   const straps = [-1, 1].map(() => harnessPart([0.15, 1, 0.09], [0, 0, 0], webbing));
@@ -127,60 +115,47 @@ function createUntanglerScene(host, model) {
   ]));
   const objectTint = new Color();
 
-  function updateHarness(state) {
-    harness.visible = state.connected;
-    if (!harness.visible) return;
-    const { position, rotation, span } = model.harnessFrame(state);
-    harness.position.copy(position);
-    harness.quaternion.copy(rotation);
-    straps.forEach((strap, index) => {
-      const side = index === 0 ? -1 : 1;
-      const start = new Vector3(side * span / 2, 0, 0);
-      const end = new Vector3(side * 0.41, -0.45, 0.08);
-      const direction = end.clone().sub(start);
-      strap.position.copy(start).lerp(end, 0.5);
-      strap.scale.y = direction.length();
-      strap.quaternion.setFromUnitVectors(harnessUp, direction.normalize());
-    });
-  }
   const threads = new Map();
   function makeThread(id, colorToken) {
-    const material = new LineBasicMaterial({ transparent: true, opacity: 0.91 });
-    const thread = new Line(new BufferGeometry(), material);
+    const thread = new Line(new BufferGeometry(), new LineBasicMaterial({ transparent: true, opacity: 0.91 }));
     thread.userData.line = id;
     thread.userData.colorToken = colorToken;
     scene.add(thread);
     threads.set(id, thread);
   }
-  for (const line of model.lines) {
-    makeThread(line.id, model.groups[line.group].color);
-  }
-  for (const stem of model.stems.values()) makeThread(stem.id, model.stemColor);
+  for (const stem of model.stems) makeThread(stem.id, '--line-lower');
+  for (const leaf of model.leaves) makeThread(leaf.id, model.groups[leaf.group].color);
 
   const attachments = new Group();
   attachments.visible = false;
   scene.add(attachments);
   const markerGeometry = new SphereGeometry(1, 10, 8);
   const markers = new Map();
-  const branchStems = new Map();
-  for (const line of model.lines) {
-    branchStems.set(line.id, line.stem);
+  for (const leaf of model.leaves) {
     const marker = new Mesh(markerGeometry, new MeshBasicMaterial({ depthTest: false, depthWrite: false, transparent: true }));
     marker.renderOrder = 1;
     attachments.add(marker);
-    markers.set(line.id, marker);
+    markers.set(leaf.id, marker);
   }
 
-  const badges = ['left', 'right'].map((name) => host.querySelector('[data-badge="' + name + '"]'));
+  const cutMaterial = new MeshBasicMaterial({ depthTest: false, transparent: true, opacity: 0.85 });
+  const cut = new Group();
+  cut.visible = false;
+  scene.add(cut);
+
+  const badges = ['left', 'right'].map(name => host.querySelector('[data-badge="' + name + '"]'));
+  const opBadges = [];
+  let marks = [];
   const clickableLines = [...threads.values()];
   const curves = new Map();
   const highlights = new Map();
-  let selectionColors;
-  let currentFold = NaN;
-  let selectedPair = [null, null];
+  let selectionColors = [];
+  let selection = { entry: [], exit: [] };
   let hovering = null;
-  let pendingActive = false;
   let selectedObject = 'canopy';
+  let connected = true;
+  let tilt = null;
+  let poses = null;
 
   function objectIsSelected(object) {
     return object === selectedObject || (selectedObject === 'risers' && object !== 'canopy');
@@ -191,9 +166,7 @@ function createUntanglerScene(host, model) {
       material.color.copy(color);
       if (objectIsSelected(object)) material.color.lerp(objectTint, object === 'canopy' ? 0.075 : 0.16);
     }
-    for (const badge of badges) {
-      badge.classList.toggle('is-selected', objectIsSelected(badge.dataset.badge));
-    }
+    for (const badge of badges) badge.classList.toggle('is-selected', objectIsSelected(badge.dataset.badge));
   }
 
   function setSelectedObject(object) {
@@ -203,32 +176,12 @@ function createUntanglerScene(host, model) {
     render();
   }
 
-  function updateGeometry(shape, points) {
-    shape.geometry.dispose();
-    shape.geometry = new BufferGeometry().setFromPoints(points);
-  }
-
   function updateHighlights() {
     const colors = new Map();
-    function highlightBranch(id) {
-      const color = threads.get(id).material.color;
-      if (!colors.has(id)) colors.set(id, color);
-      const stem = branchStems.get(id);
-      if (!colors.has(stem)) colors.set(stem, color);
-    }
-    selectedPair.forEach((id, index) => {
-      if (!threads.has(id)) return;
-      const stem = model.stems.get(id);
-      if (stem) {
-        colors.set(id, selectionColors[index]);
-        for (const branch of stem.branches) colors.set(branch, threads.get(branch).material.color);
-      } else highlightBranch(id);
-    });
-    if (branchStems.has(hovering)) highlightBranch(hovering);
-    else if (hovering && !colors.has(hovering)) colors.set(hovering, threads.get(hovering).material.color);
-    for (const [id, line] of threads) {
-      line.material.opacity = colors.has(id) ? 1 : pendingActive ? 0.60 : 0.91;
-    }
+    selection.entry.forEach(id => id && colors.set(id, selectionColors[0]));
+    selection.exit.forEach(id => id && colors.set(id, selectionColors[1]));
+    if (hovering && !colors.has(hovering)) colors.set(hovering, threads.get(hovering).material.color);
+    for (const [id, line] of threads) line.material.opacity = colors.has(id) ? 1 : 0.91;
     for (const [id, mesh] of highlights) {
       if (colors.has(id)) continue;
       scene.remove(mesh);
@@ -247,8 +200,7 @@ function createUntanglerScene(host, model) {
         mesh.geometry = new TubeGeometry(curve, curve.points.length, 0.023, 6, false);
         mesh.userData.curve = curve;
       } else {
-        const highlight = new Mesh(new TubeGeometry(curve, curve.points.length, 0.023, 6, false),
-          new MeshBasicMaterial({ color }));
+        const highlight = new Mesh(new TubeGeometry(curve, curve.points.length, 0.023, 6, false), new MeshBasicMaterial({ color }));
         highlight.userData.curve = curve;
         scene.add(highlight);
         highlights.set(id, highlight);
@@ -256,38 +208,96 @@ function createUntanglerScene(host, model) {
     }
   }
 
-  function updateAssembly(state, pending) {
-    for (const [key, body] of Object.entries(bodies)) {
-      body.position.fromArray(state.poses[key].position);
-      body.quaternion.fromArray(state.poses[key].rotation);
+  function placeBodies() {
+    const yawTo = angle => -angle;
+    canopy.position.fromArray(poses.canopy.position);
+    canopy.rotation.set(0, yawTo(poses.canopy.yaw), 0);
+    for (const key of ['left', 'right']) {
+      bodies[key].position.fromArray(poses[key].position);
+      bodies[key].rotation.set(0, yawTo(poses[key].yaw), 0);
     }
-    updateHarness(state);
-    if (currentFold !== state.fold) {
-      updateCanopy(state.fold);
-      currentFold = state.fold;
+    harness.visible = connected;
+    const left = toVector(poses.left.position);
+    const right = toVector(poses.right.position);
+    const span = left.distanceTo(right);
+    harness.position.fromArray(poses.rig.position).add(new Vector3(0, -0.69, 0));
+    harness.rotation.set(0, yawTo(poses.rig.yaw), 0);
+    straps.forEach((strap, index) => {
+      const side = index === 0 ? -1 : 1;
+      const start = new Vector3(side * span / 2, 0, 0);
+      const end = new Vector3(side * 0.41, -0.45, 0.08);
+      const direction = end.clone().sub(start);
+      strap.position.copy(start).lerp(end, 0.5);
+      strap.scale.y = direction.length();
+      strap.quaternion.setFromUnitVectors(harnessUp, direction.normalize());
+    });
+    if (tilt) {
+      for (const key of tilt.objects) {
+        const body = bodies[key];
+        if (key === 'canopy') body.rotateOnWorldAxis(tilt.axis, tilt.angle);
+        else {
+          const pivot = harness.visible && key !== 'canopy' ? harness.position.clone() : body.position.clone();
+          body.position.sub(pivot).applyAxisAngle(tilt.axis, tilt.angle).add(pivot);
+          body.rotateOnWorldAxis(tilt.axis, tilt.angle);
+        }
+      }
     }
+  }
 
-    const routes = model.routes(state);
-    for (const stem of model.stems.values()) {
-      const path = model.pathFor(routes, stem.id);
-      const points = path.slice(0, model.junctionIndex(path) + 1);
-      curves.set(stem.id, new CatmullRomCurve3(points));
-      updateGeometry(threads.get(stem.id), points);
+  function update(evaluation, isConnected) {
+    connected = isConnected;
+    poses = evaluation.poses;
+    marks = evaluation.marks ?? [];
+    while (opBadges.length < marks.length) {
+      const badge = document.createElement('span');
+      badge.className = 'op-badge';
+      badge.setAttribute('aria-hidden', 'true');
+      host.append(badge);
+      opBadges.push(badge);
     }
-    for (const [id, points] of routes) {
-      const branch = points.slice(model.junctionIndex(points));
-      markers.get(id).position.copy(points.at(-1));
-      curves.set(id, new CatmullRomCurve3(branch));
-      updateGeometry(threads.get(id), branch);
+    placeBodies();
+    for (const zone of ['lower', 'upper']) {
+      for (const [id, path] of evaluation[zone]) {
+        const points = path.map(toVector);
+        threads.get(id).geometry.dispose();
+        threads.get(id).geometry = new BufferGeometry().setFromPoints(points);
+        curves.set(id, new CatmullRomCurve3(points));
+        if (zone === 'upper') markers.get(id).position.copy(points.at(-1));
+      }
     }
-    pendingActive = Boolean(pending);
     updateHighlights();
     render();
   }
 
-  function setPair(pair) {
-    selectedPair = [...pair];
+  function setTilt(next) {
+    tilt = next;
+    if (poses) placeBodies();
+    render();
+  }
+
+  function setSelection(next) {
+    selection = { entry: [...next.entry], exit: [...next.exit] };
     updateHighlights();
+    render();
+  }
+
+  function setCut(points) {
+    for (const child of [...cut.children]) {
+      child.geometry.dispose();
+      cut.remove(child);
+    }
+    cut.visible = Boolean(points);
+    if (points) {
+      const [from, to] = points.map(toVector);
+      const path = new CatmullRomCurve3([from, to]);
+      const tube = new Mesh(new TubeGeometry(path, 2, 0.018, 6, false), cutMaterial);
+      const head = new Mesh(new SphereGeometry(0.06, 12, 8), cutMaterial);
+      head.position.copy(to);
+      for (const mesh of [tube, head]) {
+        mesh.renderOrder = 3;
+        cut.add(mesh);
+      }
+    }
     render();
   }
 
@@ -306,10 +316,11 @@ function createUntanglerScene(host, model) {
   function updateTheme() {
     const style = getComputedStyle(host);
     const color = token => style.getPropertyValue(token).trim();
-    selectionColors = model.lowerSelectionColors.map(color);
+    selectionColors = ['--line-first', '--line-second'].map(color);
     objectTint.set(color('--focus'));
     updateObjectHighlight();
     floor.material.color.set(color('--grid-line'));
+    cutMaterial.color.set(color('--focus'));
     for (const thread of threads.values()) thread.material.color.set(color(thread.userData.colorToken));
     for (const [id, marker] of markers) marker.material.color.copy(threads.get(id).material.color);
     updateHighlights();
@@ -331,15 +342,14 @@ function createUntanglerScene(host, model) {
     camera.lookAt(target);
     camera.updateProjectionMatrix();
     if (attachments.visible) {
+      const chosen = new Set([...selection.entry, ...selection.exit]);
       for (const [id, marker] of markers) {
-        const selected = selectedPair.includes(id) || selectedPair.includes(branchStems.get(id));
-        const active = selected || id === hovering;
+        const active = chosen.has(id) || id === hovering;
         marker.scale.setScalar(scale * (active ? 11 : 7));
         marker.renderOrder = active ? 2 : 1;
       }
     }
     renderer.render(scene, camera);
-
     for (const [index, badge] of badges.entries()) {
       const key = index === 0 ? 'left' : 'right';
       const point = new Vector3(index === 0 ? -0.4 : 0.4, -0.51, 0.07)
@@ -348,6 +358,18 @@ function createUntanglerScene(host, model) {
       badge.style.top = ((1 - point.y) * height / 2) + 'px';
       badge.hidden = Math.abs(point.x) > 0.91 || Math.abs(point.y) > 0.87;
     }
+    opBadges.forEach((badge, index) => {
+      const mark = marks[index];
+      if (!mark) {
+        badge.hidden = true;
+        return;
+      }
+      const point = toVector(mark.position).project(camera);
+      badge.textContent = mark.label;
+      badge.style.left = ((point.x + 1) * width / 2) + 'px';
+      badge.style.top = ((1 - point.y) * height / 2) + 'px';
+      badge.hidden = Math.abs(point.x) > 0.95 || Math.abs(point.y) > 0.95;
+    });
   }
 
   new ResizeObserver(() => {
@@ -371,15 +393,20 @@ function createUntanglerScene(host, model) {
 
   function orbit(dx, dy) {
     rotation.theta -= dx * 0.009;
-    rotation.phi = model.clamp(rotation.phi - dy * 0.009, 0.015, Math.PI - 0.015);
+    rotation.phi = clamp(rotation.phi - dy * 0.009, 0.015, Math.PI - 0.015);
     render();
   }
 
   function screenOffset(dx, dy, depth = false) {
     const ratioX = (camera.right - camera.left) / Math.max(host.clientWidth, 1);
     const ratioY = (camera.top - camera.bottom) / Math.max(host.clientHeight, 1);
-    return new Vector3(dx * ratioX, depth ? 0 : -dy * ratioY, depth ? dy * ratioY : 0)
-      .applyQuaternion(camera.quaternion);
+    return new Vector3(dx * ratioX, depth ? 0 : -dy * ratioY, depth ? dy * ratioY : 0).applyQuaternion(camera.quaternion);
+  }
+
+  function screenAxes() {
+    const right = new Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+    const toward = new Vector3(0, 0, 1).applyQuaternion(camera.quaternion);
+    return { right, toward };
   }
 
   function pan(dx, dy) {
@@ -388,7 +415,7 @@ function createUntanglerScene(host, model) {
   }
 
   function changeZoom(amount) {
-    zoom = model.clamp(zoom * amount, 0.42, 4.5);
+    zoom = clamp(zoom * amount, 0.42, 4.5);
     render();
   }
 
@@ -396,7 +423,7 @@ function createUntanglerScene(host, model) {
     const rect = host.getBoundingClientRect();
     ray.setFromCamera(new Vector2((event.clientX - rect.left) / rect.width * 2 - 1,
       1 - (event.clientY - rect.top) / rect.height * 2), camera);
-    return ray.intersectObjects(options.filter(object => object.parent.visible), false);
+    return ray.intersectObjects(options.filter(object => object.visible && object.parent.visible), false);
   }
 
   function pickLine(event) {
@@ -405,17 +432,15 @@ function createUntanglerScene(host, model) {
       const point = new Vector3();
       let nearest = null;
       let distance = 7 ** 2;
-      let depth = Infinity;
       for (const [id, marker] of markers) {
         point.copy(marker.position).project(camera);
         if (Math.abs(point.z) > 1) continue;
         const dx = bounds.left + (point.x + 1) * bounds.width / 2 - event.clientX;
         const dy = bounds.top + (1 - point.y) * bounds.height / 2 - event.clientY;
         const offset = dx * dx + dy * dy;
-        if (offset > distance || (offset === distance && point.z >= depth)) continue;
+        if (offset > distance) continue;
         nearest = id;
         distance = offset;
-        depth = point.z;
       }
       if (nearest) return nearest;
     }
@@ -446,8 +471,7 @@ function createUntanglerScene(host, model) {
 
   updateTheme();
   return {
-    canvas: renderer.domElement, updateAssembly, setSelectedObject, setPair, setHover, showAttachments, setView,
-    setFramingAspect, orbit,
-    screenOffset, viewRotation: () => camera.quaternion.clone(), pan, changeZoom, pickBody, pickLine, updateTheme,
+    canvas: renderer.domElement, update, setSelectedObject, setSelection, setCut, setHover, setTilt, showAttachments,
+    setView, setFramingAspect, orbit, screenOffset, screenAxes, pan, changeZoom, pickBody, pickLine, updateTheme,
   };
 }

@@ -1,0 +1,345 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { createModel, horizon150 } = require('./topology.js');
+
+const model = createModel(horizon150());
+const baseline = {
+  true: model.evaluate(model.initialState(true)),
+  false: model.evaluate(model.initialState(false)),
+};
+const baseTurns = Object.fromEntries(Object.entries(baseline).map(([key, evaluation]) => [key, {
+  lower: model.measure(evaluation, 'lower'),
+  upper: model.measure(evaluation, 'upper'),
+}]));
+
+function geometricTurns(state, zone) {
+  const measured = model.measure(model.evaluate(state), zone);
+  const base = baseTurns[state.connected][zone].turns;
+  const turns = new Map();
+  for (const [key, value] of measured.turns) turns.set(key, value - base.get(key));
+  return { turns, closest: measured.closest };
+}
+
+function pairsOf(ids) {
+  const pairs = [];
+  for (let a = 0; a < ids.length; a++) {
+    for (let b = a + 1; b < ids.length; b++) pairs.push(ids[a] < ids[b] ? ids[a] + '|' + ids[b] : ids[b] + '|' + ids[a]);
+  }
+  return pairs;
+}
+
+function assertOracle(state, label) {
+  const algebra = model.windings(state);
+  const fractional = state.ops.some(op => op.kind === 'twist' && (op.body === 'left' || op.body === 'right') && op.halfTurns % 2);
+  for (const zone of ['lower', 'upper']) {
+    const { turns, closest } = geometricTurns(state, zone);
+    assert.ok(closest > 1e-3, `${label}: ${zone} lines come within ${closest}`);
+    for (const [key, value] of turns) {
+      const expected = algebra[zone].get(key) ?? 0;
+      const error = Math.abs(value - expected);
+      if (fractional) assert.ok(error < 0.5, `${label}: ${zone} ${key} geometry ${value} vs algebra ${expected}`);
+      else assert.ok(error < 1e-6, `${label}: ${zone} ${key} geometry ${value} vs algebra ${expected}`);
+    }
+  }
+}
+
+function zoneSigns(state, zone, groups) {
+  const algebra = model.windings(state)[zone];
+  return groups.map(ids => pairsOf(ids).map(key => algebra.get(key) ?? 0));
+}
+
+test('the untangled layout keeps every line apart and has no windings', () => {
+  for (const connected of [true, false]) {
+    const state = model.initialState(connected);
+    assert.equal(model.windings(state).lower.size + model.windings(state).upper.size, 0);
+    assertOracle(state, 'canonical');
+  }
+});
+
+test('geometry winds every pair exactly as the operations say, for random sequences', () => {
+  let seed = 7;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const pick = list => list[Math.floor(random() * list.length)];
+  for (let run = 0; run < 120; run++) {
+    const state = model.initialState(random() < 0.5);
+    const steps = 1 + Math.floor(random() * 6);
+    for (let step = 0; step < steps; step++) {
+      const object = pick(state.connected ? ['canopy', 'risers'] : ['canopy', 'risers', 'left', 'right']);
+      const choice = random();
+      if (choice < 0.3) model.addTwist(state, object, pick([-2, -1, 1, 2, 4]));
+      else if (choice < 0.55) model.addFlip(state, object, pick(['x', 'z']), pick([-1, 1, 2]));
+      else {
+        const zone = pick(['lower', 'upper']);
+        const body = model.motionBody(state, object);
+        const pool = (zone === 'lower' ? model.stems : model.leaves)
+          .filter(line => body === 'canopy' || body === 'rig' || line.riser === body).map(line => line.id);
+        const range = model.lineRange(zone);
+        const request = {
+          object, entry: [pick(pool), pick(pool)], exit: [pick(pool), pick(pool)],
+          t: range.min + random() * (range.max - range.min),
+        };
+        model.addPass(state, request);
+      }
+    }
+    assertOracle(state, 'run ' + run + ' ' + state.ops.map(model.describe).join(', '));
+  }
+});
+
+function netWindings(state) {
+  const turns = model.windings(state);
+  const net = new Map();
+  for (let a = 0; a < model.leaves.length; a++) {
+    for (let b = a + 1; b < model.leaves.length; b++) {
+      const [x, y] = [model.leaves[a], model.leaves[b]];
+      if (x.stem === y.stem) continue;
+      const upperKey = x.id < y.id ? x.id + '|' + y.id : y.id + '|' + x.id;
+      const lowerKey = x.stem < y.stem ? x.stem + '|' + y.stem : y.stem + '|' + x.stem;
+      const value = (turns.lower.get(lowerKey) ?? 0) + (turns.upper.get(upperKey) ?? 0);
+      if (Math.abs(value) > 1e-9) net.set(upperKey, value);
+    }
+  }
+  return net;
+}
+
+test('simplifying the list never changes how lines from different cascades wind around each other', () => {
+  let seed = 31;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const pick = list => list[Math.floor(random() * list.length)];
+  for (let run = 0; run < 80; run++) {
+    const connected = random() < 0.5;
+    const state = model.initialState(connected);
+    const expected = new Map();
+    for (let step = 0; step < 8; step++) {
+      const object = pick(connected ? ['canopy', 'risers'] : ['canopy', 'risers', 'left', 'right']);
+      const alone = model.initialState(connected);
+      const kind = random();
+      const twist = pick([-2, 2, 4]);
+      const axis = pick(['x', 'z']);
+      const turns = pick([-1, 1]);
+      const zone = pick(['lower', 'upper']);
+      const body = model.motionBody(state, object);
+      const pool = (zone === 'lower' ? model.stems : model.leaves)
+        .filter(line => body === 'canopy' || body === 'rig' || line.riser === body).map(line => line.id);
+      const range = model.lineRange(zone);
+      const request = { object, entry: [pick(pool), pick(pool)], exit: [pick(pool), pick(pool)], t: range.min + random() * (range.max - range.min) };
+      for (const target of [state, alone]) {
+        if (kind < 0.3) model.addTwist(target, object, twist);
+        else if (kind < 0.6) model.addFlip(target, object, axis, turns);
+        else model.addPass(target, request);
+      }
+      for (const [key, value] of netWindings(alone)) expected.set(key, (expected.get(key) ?? 0) + value);
+      const actual = netWindings(state);
+      const keys = new Set([...expected.keys(), ...actual.keys()]);
+      for (const key of keys) {
+        assert.ok(Math.abs((expected.get(key) ?? 0) - (actual.get(key) ?? 0)) < 1e-9,
+          `run ${run} step ${step} ${key}: ${state.ops.map(model.describe).join(', ')}`);
+      }
+    }
+  }
+});
+
+test('a riser passed between its rows twists the front row and the rear row in opposite directions', () => {
+  const state = model.initialState(false);
+  const result = model.addPass(state, { object: 'left', entry: ['L-AB4', 'L-CD4'], exit: ['L-AB1', 'L-CD1'], t: 0.25 });
+  assert.ok(result.op, result.error);
+  const front = ['L-AB1', 'L-AB2', 'L-AB3', 'L-AB4'];
+  const rear = ['L-CD1', 'L-CD2', 'L-CD3', 'L-CD4', 'L-LST'];
+  const [frontTurns, rearTurns] = zoneSigns(state, 'lower', [front, rear]);
+  assert.equal(new Set(frontTurns).size, 1);
+  assert.equal(new Set(rearTurns).size, 1);
+  assert.equal(Math.abs(frontTurns[0]), 1);
+  assert.equal(frontTurns[0], -rearTurns[0]);
+  const lower = model.windings(state).lower;
+  for (const a of front) for (const b of rear) assert.equal(lower.get(a < b ? a + '|' + b : b + '|' + a), undefined);
+  assert.ok([...lower.keys()].every(key => !key.includes('R-')));
+  assertOracle(state, 'rows');
+});
+
+test('entering through the front row and leaving between the rows splits the lines along that path', () => {
+  const state = model.initialState(false);
+  const result = model.addPass(state, { object: 'left', entry: ['L-AB1', 'L-AB2'], exit: ['L-AB4', 'L-CD4'], t: 0.25 });
+  assert.ok(result.op, result.error);
+  const enclosed = ['L-AB2', 'L-AB3', 'L-AB4'];
+  const rest = ['L-AB1', 'L-CD1', 'L-CD2', 'L-CD3', 'L-CD4', 'L-LST'];
+  const [inside, outside] = zoneSigns(state, 'lower', [enclosed, rest]);
+  assert.equal(new Set(inside).size, 1);
+  assert.equal(new Set(outside).size, 1);
+  assert.equal(inside[0], -outside[0]);
+  assertOracle(state, 'front to side');
+});
+
+test('a pass reversed through the same gaps cancels the first one', () => {
+  const state = model.initialState(true);
+  model.addPass(state, { object: 'canopy', entry: ['L-A1', 'L-A2'], exit: ['L-D2', 'L-D3'], t: 0.7 });
+  assert.equal(state.ops.length, 1);
+  const result = model.addPass(state, { object: 'canopy', entry: ['L-D3', 'L-D2'], exit: ['L-A2', 'L-A1'], t: 0.7 });
+  assert.equal(result.op, null);
+  assert.equal(state.ops.length, 0);
+});
+
+test('only the motion between canopy and rig matters, not which of them moved', () => {
+  const flips = model.initialState(true);
+  model.addFlip(flips, 'risers', 'x', 1);
+  model.addFlip(flips, 'canopy', 'x', 1);
+  assert.equal(flips.ops.length, 0, 'a jumper rolling forward is undone by the canopy flipping forward through the centre');
+
+  const doubled = model.initialState(true);
+  model.addFlip(doubled, 'risers', 'x', 1);
+  model.addFlip(doubled, 'canopy', 'x', -1);
+  assert.equal(doubled.ops.length, 1, 'the same twist made from both ends is one entry');
+  assert.equal(Math.abs(doubled.ops[0].turns), 2);
+
+  const twists = model.initialState(true);
+  model.addTwist(twists, 'canopy', 1);
+  model.addTwist(twists, 'risers', 1);
+  assert.equal(twists.ops.length, 0, 'turning both ends the same way is a turn of the whole system');
+
+  const rolls = model.initialState(false);
+  model.addFlip(rolls, 'risers', 'z', -2);
+  model.addFlip(rolls, 'canopy', 'z', -2);
+  assert.equal(rolls.ops.length, 0);
+});
+
+test('a move is undone by its opposite move, not by an older equivalent one', () => {
+  const state = model.initialState(true);
+  model.addFlip(state, 'risers', 'x', 1);
+  model.addTwist(state, 'risers', 2);
+  model.addTwist(state, 'canopy', -2);
+  model.addTwist(state, 'canopy', 2);
+  assert.deepEqual(state.ops.map(op => [op.kind, op.body]), [['twist', 'rig'], ['flip', 'rig']]);
+
+  const flips = model.initialState(true);
+  model.addFlip(flips, 'risers', 'x', 1);
+  model.addPass(flips, { object: 'canopy', entry: ['L-A1', 'L-A2'], exit: ['L-D3', 'L-D4'], t: 0.7 });
+  model.addPass(flips, { object: 'canopy', entry: ['L-A1', 'L-A2'], exit: ['L-D3', 'L-D4'], t: 0.8 });
+  assert.equal(flips.ops.length, 2);
+  assert.equal(flips.ops.find(op => op.kind === 'pass').turns, 2, 'the same pass twice is one entry ×2');
+  assert.match(model.describe(flips.ops.find(op => op.kind === 'pass')), /×2/);
+  model.addPass(flips, { object: 'risers', entry: ['L-D3', 'L-D4'], exit: ['L-A1', 'L-A2'], t: 0.75 });
+  assert.equal(flips.ops.find(op => op.kind === 'pass').turns, 1);
+  assertOracle(flips, 'merged passes');
+});
+
+test('every operation gets a numbered mark next to its knot', () => {
+  const state = model.initialState(true);
+  model.addFlip(state, 'risers', 'x', 2);
+  model.addTwist(state, 'canopy', 1);
+  const marks = model.evaluate(state).marks;
+  assert.deepEqual(marks.map(mark => mark.label), ['1 ×2', '2 · 180°']);
+  assert.ok(marks.every(mark => mark.position.every(Number.isFinite)));
+});
+
+test('an asymmetric pass is undone only by the same pass in reverse', () => {
+  const asymmetric = { entry: ['L-A1', 'L-A2'], exit: ['L-D3', 'L-D4'], t: 0.7 };
+  const reverse = { entry: asymmetric.exit, exit: asymmetric.entry, t: 0.75 };
+
+  const healed = model.initialState(true);
+  model.addPass(healed, { ...asymmetric, object: 'risers' });
+  model.addPass(healed, { ...reverse, object: 'canopy' });
+  assert.equal(healed.ops.length, 0);
+
+  const centre = model.initialState(true);
+  model.addPass(centre, { ...asymmetric, object: 'risers' });
+  model.addFlip(centre, 'canopy', 'x', 1);
+  assert.equal(centre.ops.length, 2, 'a flip through the centre does not undo an asymmetric pass');
+  assertOracle(centre, 'asymmetric and centre');
+});
+
+test('a flip and its undo cancel across a pass that stays inside one riser, not across a pass between rows of both blocks', () => {
+  const inside = model.initialState(false);
+  model.addFlip(inside, 'risers', 'x', 1);
+  model.addPass(inside, { object: 'left', entry: ['L-AB1', 'L-AB2'], exit: ['L-AB4', 'L-CD4'], t: 0.25 });
+  model.addFlip(inside, 'canopy', 'x', 1);
+  assert.deepEqual(inside.ops.map(op => op.kind), ['pass']);
+
+  const across = model.initialState(true);
+  model.addFlip(across, 'risers', 'x', 1);
+  model.addPass(across, { object: 'risers', entry: ['L-AB1', 'L-CD1'], exit: ['R-AB1', 'R-CD1'], t: 0.25 });
+  model.addFlip(across, 'canopy', 'x', 1);
+  assert.equal(across.ops.length, 3);
+  assertOracle(across, 'across both blocks');
+});
+
+test('a riser pulled through the triangle of a cascade and the canopy is a real tangle', () => {
+  const state = model.initialState(false);
+  const result = model.addPass(state, { object: 'left', entry: ['L-A1', 'L-B1'], exit: ['L-A2', 'L-B2'], t: 0.7 });
+  assert.ok(result.op, result.error);
+  const upper = model.windings(state).upper;
+  assert.ok([...upper.keys()].some(key => {
+    const [a, b] = key.split('|');
+    return model.strand(a).stem !== model.strand(b).stem;
+  }), 'lines from different cascades wind around each other');
+  assertOracle(state, 'triangle');
+});
+
+test('full turns accumulate to 720° and unwind only by turning back', () => {
+  const state = model.initialState(true);
+  model.addTwist(state, 'canopy', 2);
+  model.addTwist(state, 'canopy', 2);
+  assert.equal(state.ops.length, 1);
+  assert.equal(model.windings(state).lower.get('L-AB1|R-AB1'), 2);
+  assertOracle(state, '720');
+  model.addTwist(state, 'canopy', -2);
+  assert.equal(model.windings(state).lower.get('L-AB1|R-AB1'), 1);
+  model.addTwist(state, 'canopy', -2);
+  assert.equal(state.ops.length, 0);
+});
+
+test('a canopy flip twists each riser group inside itself and not around the other group', () => {
+  const state = model.initialState(true);
+  model.addFlip(state, 'canopy', 'x', 1);
+  const lower = model.windings(state).lower;
+  assert.equal(lower.get('L-AB1|L-CD4'), -lower.get('R-AB1|R-CD4'));
+  assert.equal(Math.abs(lower.get('L-AB1|L-CD4')), 1);
+  assert.equal(lower.get('L-AB1|R-AB1'), undefined);
+  assertOracle(state, 'flip');
+  model.addFlip(state, 'canopy', 'x', -1);
+  assert.equal(state.ops.length, 0);
+});
+
+test('a rig twist and a rig flip stay independent of each other', () => {
+  const state = model.initialState(true);
+  model.addTwist(state, 'risers', 2);
+  model.addFlip(state, 'risers', 'x', 1);
+  model.addTwist(state, 'risers', -2);
+  const lower = model.windings(state).lower;
+  assert.equal(lower.get('L-AB1|R-AB1'), undefined);
+  assert.equal(Math.abs(lower.get('L-AB1|L-CD4')), 1);
+  assertOracle(state, 'independent');
+});
+
+test('a half twist turns the canopy around and keeps the lines apart', () => {
+  const state = model.initialState(true);
+  model.addTwist(state, 'canopy', 1);
+  const evaluation = model.evaluate(state);
+  assert.ok(Math.abs(evaluation.poses.canopy.yaw - Math.PI) < 1e-12);
+  const end = evaluation.upper.get('L-A1').at(-1);
+  assert.ok(end[0] > 0, 'the left A1 attachment moves to the right side');
+  assertOracle(state, 'half');
+});
+
+test('a detached riser turned half way keeps its lines away from the other riser', () => {
+  const state = model.initialState(false);
+  model.addTwist(state, 'left', 1);
+  const poses = model.evaluate(state).poses;
+  assert.ok(Math.abs(Math.abs(poses.left.yaw) - Math.PI) < 1e-9);
+  assert.ok(Math.abs(poses.right.yaw) < 1e-12);
+  assertOracle(state, 'riser half');
+});
+
+test('pass requests that cannot describe a path are refused with a reason', () => {
+  const detached = model.initialState(false);
+  assert.match(model.validatePass(detached, { object: 'left', entry: ['L-AB1', 'L-AB2'], exit: ['R-AB1', 'R-AB2'], t: 0.25 }), /own lines/);
+  assert.match(model.validatePass(detached, { object: 'left', entry: ['L-AB1', 'L-AB2'], exit: ['L-A3', 'L-A4'], t: 0.25 }), /four lower lines/);
+  assert.match(model.validatePass(detached, { object: 'left', entry: ['L-AB1', 'L-AB2'], exit: ['L-AB3', 'L-AB4'], t: 0.25 }), /one line/);
+  assert.match(model.validatePass(detached, { object: 'left', entry: ['L-AB1', 'L-AB2'], exit: ['L-AB2', 'L-AB1'], t: 0.25 }), /must differ/);
+});
+
+test('saved states are accepted only with known lines and well formed operations', () => {
+  const state = model.initialState(false);
+  model.addTwist(state, 'left', 1);
+  model.addPass(state, { object: 'canopy', entry: ['L-A1', 'L-A2'], exit: ['L-D2', 'L-D3'], t: 0.7 });
+  assert.ok(model.validState(JSON.parse(JSON.stringify(state))));
+  assert.ok(!model.validState({ ...state, ops: [{ kind: 'pass', body: 'canopy', zone: 'upper', t: 0.7, turns: 1, entry: ['X', 'Y'], exit: ['L-A1', 'L-A2'] }] }));
+  assert.ok(!model.validState({ version: 2 }));
+});

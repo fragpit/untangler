@@ -16,7 +16,7 @@
   </script>
   <link rel="stylesheet" href="styles.css">
   <script defer src="vendor/three.min.js"></script>
-  <script defer src="model.js"></script>
+  <script defer src="topology.js"></script>
   <script defer src="scene.js"></script>
   <script defer src="app.js"></script>
 </head>
@@ -116,53 +116,52 @@
           </div>
           <label class="connection-control"><input type="checkbox" id="connected" checked> Risers connected</label>
 
-          <div class="control-label">Rotation axes</div>
-          <div class="axes">
-            <label class="axis"><span class="axis-name axis-x">X</span><input type="range" min="-720" max="720" step="1" value="0" data-axis="x" aria-label="Rotate around X"><output>0°</output></label>
-            <label class="axis"><span class="axis-name axis-y">Y</span><input type="range" min="-720" max="720" step="1" value="0" data-axis="y" aria-label="Rotate around Y"><output>0°</output></label>
-            <label class="axis"><span class="axis-name axis-z">Z</span><input type="range" min="-720" max="720" step="1" value="0" data-axis="z" aria-label="Rotate around Z"><output>0°</output></label>
-          </div>
-          <div class="maneuver" role="group" aria-label="Twist">
-            <span>Twist</span>
-            <button type="button" class="button" data-turn-axis="y" data-turn="-1" aria-label="Twist −360°">−360°</button>
-            <button type="button" class="button" data-turn-axis="y" data-turn="1" aria-label="Twist +360°">+360°</button>
+          <div class="maneuver" role="group" aria-label="Twist, seen from above">
+            <span title="Rotation around the vertical axis, seen from above">Twist</span>
+            <button type="button" class="button" data-op="twist" data-turn="-1" aria-label="Twist counterclockwise 180°" title="Counterclockwise, seen from above">↺ 180°</button>
+            <button type="button" class="button" data-op="twist" data-turn="1" aria-label="Twist clockwise 180°" title="Clockwise, seen from above">↻ 180°</button>
           </div>
           <div class="maneuver" role="group" aria-label="Flip">
-            <span>Flip</span>
-            <button type="button" class="button" data-turn-axis="x" data-turn="-1" aria-label="Flip −360°">−360°</button>
-            <button type="button" class="button" data-turn-axis="x" data-turn="1" aria-label="Flip +360°">+360°</button>
+            <span title="Full turn through the lines, the top moves forward or back">Flip</span>
+            <button type="button" class="button" data-op="flip" data-axis="x" data-turn="-1" aria-label="Flip back 360°">Back</button>
+            <button type="button" class="button" data-op="flip" data-axis="x" data-turn="1" aria-label="Flip forward 360°">Forward</button>
           </div>
-          <label class="fold-control" id="fold-control">
-            <span>Fold canopy</span>
-            <input type="range" id="fold" min="0" max="100" value="0">
-            <output id="fold-value">0%</output>
-          </label>
-          <button type="button" class="button straighten-button" id="straighten" aria-pressed="false"
-            title="Reduce slack while keeping line twists and passes">Straighten lines</button>
+          <div class="maneuver" role="group" aria-label="Roll">
+            <span title="Full turn through the lines, the top moves left or right">Roll</span>
+            <button type="button" class="button" data-op="flip" data-axis="z" data-turn="1" aria-label="Roll left 360°">Left</button>
+            <button type="button" class="button" data-op="flip" data-axis="z" data-turn="-1" aria-label="Roll right 360°">Right</button>
+          </div>
         </section>
 
         <section class="inspector-section pass-section">
           <h2>Pass through lines</h2>
-          <p class="support-text">Choose two lower lines or two upper lines from the lists or in Select lines mode.</p>
+          <p class="support-text">Pick two lines for the entry gap and two for the exit gap, all lower or all upper. Click lines in Select lines mode or use the lists.</p>
           <div class="pair">
-            <label><span><i aria-hidden="true"></i>Line 1</span><select id="line-a"></select></label>
-            <label><span><i aria-hidden="true"></i>Line 2</span><select id="line-b"></select></label>
+            <label><span><i class="entry-dot" aria-hidden="true"></i>Entry 1</span><select data-slot="0"></select></label>
+            <label><span><i class="entry-dot" aria-hidden="true"></i>Entry 2</span><select data-slot="1"></select></label>
+            <label><span><i class="exit-dot" aria-hidden="true"></i>Exit 1</span><select data-slot="2"></select></label>
+            <label><span><i class="exit-dot" aria-hidden="true"></i>Exit 2</span><select data-slot="3"></select></label>
           </div>
-          <details class="pass-details">
-            <summary>Pass height and direction</summary>
-            <label class="location-label" for="location">Lower <input type="range" id="location" min="68" max="92" value="78" aria-label="Pass height above the cascade"> Higher</label>
-            <label class="direction-label"><input type="checkbox" id="reverse"> Reverse direction</label>
-          </details>
+          <label class="location-label" for="location">Lower <input type="range" id="location" min="0" max="100" value="50" aria-label="Pass height"> Higher</label>
+          <div class="pass-actions">
+            <button type="button" class="button" id="swap" title="Pass in the opposite direction">⇄ Swap entry and exit</button>
+            <button type="button" class="button" id="clear-gaps">Clear</button>
+          </div>
           <button type="button" class="primary-button" id="pass" disabled>
             <span id="pass-label">Pass canopy through</span><span aria-hidden="true">→</span>
           </button>
-          <button type="button" class="button" id="pass-tumble" hidden disabled>Riser flip-through</button>
-          <p class="pass-message" id="pass-message" role="status">Select two different lines.</p>
+          <p class="pass-message" id="pass-message" role="status">Choose the entry and exit gaps.</p>
+        </section>
+
+        <section class="inspector-section">
+          <h2>Operations</h2>
+          <p class="support-text">What is left after cancelling moves that undo each other, listed from the risers up to the canopy. The lines are drawn from this list.</p>
+          <ol class="ops-list" id="ops-list"></ol>
         </section>
       </aside>
     </div>
 
-    <p class="model-note">Training model based on the HZ-150 line trim chart. Canopy shape and cascade junction heights are approximate. Your actions create line crossings.</p>
+    <p class="model-note">Training model based on the HZ-150 line trim chart. Canopy shape and cascade junction heights are schematic. Every line crossing comes from the operations list.</p>
   </main>
 </body>
 </html>

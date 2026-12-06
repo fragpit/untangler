@@ -1,35 +1,29 @@
 (() => {
-  const model = UntanglerModel;
+  const topology = UntanglerTopology;
+  const model = topology.createModel(topology.horizon150());
   const byId = (id) => document.getElementById(id);
   const viewport = byId('viewport');
   const objectButtons = [...document.querySelectorAll('[data-object]')];
   const modeButtons = [...document.querySelectorAll('[data-mode-button]')];
   const viewButtons = [...document.querySelectorAll('[data-view]')];
-  const axes = [...document.querySelectorAll('[data-axis]')];
-  const selects = [byId('line-a'), byId('line-b')];
+  const opButtons = [...document.querySelectorAll('[data-op]')];
+  const selects = [...document.querySelectorAll('[data-slot]')];
   const connected = byId('connected');
-  const fold = byId('fold');
-  const straighten = byId('straighten');
   const location = byId('location');
-  const reverse = byId('reverse');
   const passButton = byId('pass');
-  const tumblePassButton = byId('pass-tumble');
+  const swapButton = byId('swap');
+  const clearButton = byId('clear-gaps');
   const resetButton = byId('reset');
   const undoButton = byId('undo');
+  const opsList = byId('ops-list');
   const tip = byId('line-tip');
-  const radians = THREE.MathUtils.degToRad;
-  const degrees = THREE.MathUtils.radToDeg;
   const hint = {
-    direct: 'Drag an object to rotate · Drag empty space to orbit · Right-drag to pan',
-    move: 'Drag an object to move · Shift to move in depth',
-    lines: 'Click a line or canopy attachment · Drag to orbit',
+    direct: 'Drag an object sideways to twist, up or down to flip · Shift-drag to roll · Drag empty space to orbit · Right-drag to pan',
+    move: 'Drag the canopy or the rig to move it · Shift to move in depth',
+    lines: 'Click lines for the entry gap, then the exit gap · Drag to orbit',
   };
-  const passLabels = {
-    canopy: 'Pass canopy through',
-    left: 'Pass left riser through',
-    right: 'Pass right riser through',
-    risers: 'Pass both risers through',
-  };
+  const dragTurnRate = 0.022;
+  const bodyNames = { canopy: 'canopy', rig: 'rig', left: 'left riser', right: 'right riser' };
   let scene;
   const themeButton = byId('theme');
   function applyTheme(theme) {
@@ -59,30 +53,18 @@
     return;
   }
 
-  const storageKey = 'untangler.horizon150.v2';
-  function validSavedPass(pass) {
-    const range = model.passRange(pass.pair);
-    return range && pass.location >= range.min && pass.location <= range.max && Math.abs(pass.turns) === 1 &&
-      (pass.kind === undefined || (pass.kind === 'riser-tumble' && ['left', 'right'].includes(pass.object)));
-  }
-
+  const storageKey = 'untangler.horizon150.v3';
   let state = model.initialState();
   let restored = false;
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey));
-    if (saved && Object.values(saved.angles).every(a => ['x', 'y', 'z'].every(k => Number.isFinite(a[k]))) &&
-        ['canopy', 'left', 'right', 'risers'].every(k => saved.angles[k]) &&
-        ['left', 'right', 'canopy'].every(k => saved.poses[k].position.length === 3 &&
-          saved.poses[k].rotation.length === 4 && [...saved.poses[k].position, ...saved.poses[k].rotation].every(Number.isFinite)) &&
-        (!saved.rotationOffsets || Object.values(saved.rotationOffsets).every(rotation =>
-          Array.isArray(rotation) && rotation.length === 4 && rotation.every(Number.isFinite))) &&
-        Number.isFinite(saved.fold) && saved.passes.every(validSavedPass)) {
+    if (model.validState(saved)) {
       state = saved;
-      state.connected = typeof saved.connected === 'boolean' ? saved.connected : true;
-      model.updateOrientations(state);
+      model.simplify(state);
       restored = true;
     }
   } catch {}
+  let dirty = restored;
   function save() {
     try {
       if (dirty) localStorage.setItem(storageKey, JSON.stringify(state));
@@ -90,23 +72,23 @@
     } catch {}
   }
   window.addEventListener('pagehide', save);
+
   let object = 'canopy';
   let mode = 'direct';
-  let pair = ['', ''];
-  let locationRange = model.upperPass;
+  let gaps = ['', '', '', ''];
   let nextPick = 0;
   let animating = false;
-  let dirty = restored;
   let gesture = null;
+  let preview = null;
   let finishedMessage = '';
   const history = [];
 
   function appendLegend(label, color) {
-    const legendItem = document.createElement('span');
+    const item = document.createElement('span');
     const swatch = document.createElement('i');
     swatch.style.backgroundColor = 'var(' + color + ')';
-    legendItem.append(swatch, label);
-    byId('legend').append(legendItem);
+    item.append(swatch, label);
+    byId('legend').append(item);
   }
 
   function appendOptions(label, color, lines) {
@@ -120,28 +102,37 @@
   }
   const lowerGroups = { AB: 'Lower A/B lines', CD: 'Lower C/D lines', steering: 'Lower steering lines' };
   for (const [key, label] of Object.entries(lowerGroups)) {
-    appendOptions(label, model.stemColor, [...model.stems.values()].filter(stem => stem.group === key));
+    appendOptions(label, '--line-lower', model.stems.filter(stem => stem.group === key));
   }
-  appendLegend('Lower lines', model.stemColor);
+  appendLegend('Lower lines', '--line-lower');
   for (const [key, group] of Object.entries(model.groups)) {
     appendLegend(group.label, group.color);
-    appendOptions('Upper ' + group.label, group.color, model.lines.filter(line => line.group === key));
+    appendOptions('Upper ' + group.label, group.color, model.leaves.filter(leaf => leaf.group === key));
   }
   for (const select of selects) select.prepend(new Option('Select a line', ''));
 
-  const turnButtons = [...document.querySelectorAll('[data-turn]')];
-  function updatePoseControls() {
-    const angles = model.rotationAngles(state, object);
-    for (const input of axes) {
-      const value = Math.round(degrees(angles[input.dataset.axis]));
-      input.min = Math.min(-720, value - 90);
-      input.max = Math.max(720, value + 90);
-      input.value = value;
-      input.nextElementSibling.value = value + '°';
-    }
-    fold.value = Math.round(state.fold * 100);
-    byId('fold-value').value = fold.value + '%';
-    byId('fold-control').hidden = object !== 'canopy';
+  function body() {
+    return model.motionBody(state, object);
+  }
+
+  function sceneObject() {
+    const current = body();
+    return current === 'rig' ? 'risers' : current;
+  }
+
+  function show() {
+    scene.update(model.evaluate(state, { preview }), state.connected);
+  }
+
+  function gapZone() {
+    const first = gaps.find(Boolean);
+    return first ? model.zoneOf(first) : 'upper';
+  }
+
+  function passRequest() {
+    const range = model.lineRange(gapZone());
+    const t = range.min + Number(location.value) / 100 * (range.max - range.min);
+    return { object, entry: gaps.slice(0, 2), exit: gaps.slice(2), t };
   }
 
   function updateHistory() {
@@ -149,50 +140,76 @@
     resetButton.disabled = animating || !dirty;
   }
 
-  function validPair() {
-    return Boolean(model.passRange(pair));
-  }
-
-  function canTumbleSingleRiser() {
-    return !state.connected && (object === 'left' || object === 'right');
+  function renderOpsList() {
+    opsList.replaceChildren();
+    if (!state.ops.length) {
+      const empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = 'No operations. The lines are untangled.';
+      opsList.append(empty);
+      return;
+    }
+    state.ops.forEach((op, index) => {
+      const item = document.createElement('li');
+      const label = document.createElement('span');
+      label.textContent = model.describe(op);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.disabled = animating;
+      remove.setAttribute('aria-label', 'Remove operation ' + (index + 1));
+      remove.title = 'Remove this operation';
+      remove.addEventListener('click', () => {
+        if (animating) return;
+        recordEdit();
+        state.ops.splice(index, 1);
+        model.simplify(state);
+        finishedMessage = 'Operation removed.';
+        refresh();
+        save();
+      });
+      item.append(label, remove);
+      opsList.append(item);
+    });
   }
 
   function updateControls() {
-    for (const control of [...axes, ...selects, fold, straighten, location, reverse]) control.disabled = animating;
-    straighten.setAttribute('aria-pressed', state.straighten === true);
+    for (const control of [...selects, location, swapButton, clearButton, connected, ...opButtons]) control.disabled = animating;
     for (const button of modeButtons) button.disabled = animating && button.dataset.modeButton !== 'direct';
-    connected.disabled = animating;
     connected.checked = state.connected;
     for (const button of objectButtons) {
       const key = button.dataset.object;
-      button.disabled = animating || model.motionObject(state, key) !== key;
+      const reachable = !(state.connected && (key === 'left' || key === 'right'));
+      button.disabled = animating || !reachable;
       button.setAttribute('aria-pressed', key === object);
       if (key === 'risers') button.textContent = state.connected ? 'Rig' : 'Both risers';
     }
-    scene.setSelectedObject(object);
-    passButton.disabled = animating || !validPair();
-    tumblePassButton.hidden = !canTumbleSingleRiser();
-    tumblePassButton.disabled = tumblePassButton.hidden || passButton.disabled;
-    const harness = state.connected && object === 'risers';
-    byId('pass-label').textContent = animating ? 'In progress…' : harness ? 'Pass rig through' : passLabels[object];
-    for (const button of turnButtons) button.disabled = animating;
-    const { upper, lower, left, right, flips, rowFlips } = model.winding(state);
-    const counts = [['Overall', upper - lower], ['Left', left], ['Right', right],
-      ['Left flip', flips.left], ['Right flip', flips.right], ['Left row flip', rowFlips.left], ['Right row flip', rowFlips.right]]
-      .filter(([, turns]) => Math.abs(turns) >= 0.005)
-      .map(([name, turns]) => name + ': ' + Number(turns.toFixed(2)));
-    const riserTumbles = state.passes.filter(pass => pass.kind === 'riser-tumble').length;
-    const pairTwists = state.passes.length - riserTumbles;
-    if (pairTwists) counts.push('Pair twists: ' + pairTwists);
-    if (riserTumbles) counts.push('Flip-throughs: ' + riserTumbles);
-    byId('pass-count').textContent = counts.join(' · ') || 'No line twists';
+    scene.setSelectedObject(sceneObject());
+    const request = passRequest();
+    const complete = gaps.every(Boolean);
+    const error = complete ? model.validatePass(state, request) : null;
+    passButton.disabled = animating || !complete || Boolean(error);
+    const name = body() === 'rig' && !state.connected ? 'both risers' : bodyNames[body()];
+    byId('pass-label').textContent = animating ? 'In progress…' : 'Pass ' + name + ' through';
+    scene.setCut(complete && !error && !animating ? model.passCut(state, request) : null);
     if (!animating) {
-      let message = 'Select two different lines.';
-      if (validPair()) message = 'Selected ' + pair.join(' and ') + '.';
-      else if (pair.every(Boolean)) message = 'Select two lower lines or two upper lines.';
+      let message = 'Choose the entry and exit gaps.';
+      if (complete) message = error || 'Entry ' + request.entry.join('|') + ', exit ' + request.exit.join('|') + '. The bar in the scene shows the path, the ball marks the exit.';
+      else if (gaps.some(Boolean)) message = 'Choose ' + gaps.filter(id => !id).length + ' more line(s).';
       byId('pass-message').textContent = finishedMessage || message;
     }
+    const count = state.ops.length;
+    byId('pass-count').textContent = count
+      ? 'Tangled · ' + count + (count === 1 ? ' operation left' : ' operations left')
+      : 'Untangled';
+    renderOpsList();
     updateHistory();
+  }
+
+  function refresh() {
+    if (body() !== object && object !== 'risers' && object !== 'canopy') object = 'risers';
+    show();
+    updateControls();
   }
 
   function recordEdit() {
@@ -203,24 +220,16 @@
     updateHistory();
   }
 
-  function showState() {
-    object = model.motionObject(state, object);
-    scene.updateAssembly(state);
-    updatePoseControls();
-    updateControls();
-  }
-
   function chooseObject(next) {
-    object = model.motionObject(state, next);
+    object = state.connected && (next === 'left' || next === 'right') ? 'risers' : next;
     finishedMessage = '';
-    updatePoseControls();
     updateControls();
   }
 
   function chooseMode(next) {
     mode = next;
     viewport.dataset.mode = mode;
-    modeButtons.forEach((button) => button.setAttribute('aria-pressed', button.dataset.modeButton === mode));
+    modeButtons.forEach(button => button.setAttribute('aria-pressed', button.dataset.modeButton === mode));
     byId('scene-hint').textContent = hint[mode];
     tip.hidden = true;
     scene.setHover(null);
@@ -232,49 +241,52 @@
     for (const button of viewButtons) button.setAttribute('aria-pressed', button.dataset.view === view);
   }
 
-  function setPair(index, id) {
-    const other = 1 - index;
-    if (id && pair[other] === id) pair[other] = '';
-    pair[index] = id;
-    nextPick = pair[other] ? (id ? 0 : index) : other;
-    finishedMessage = '';
-    const lower = pair.some(id => model.stems.has(id));
-    const range = lower ? model.lowerPass : model.upperPass;
-    if (locationRange !== range) {
-      locationRange = range;
-      location.min = Math.round(range.min * 100);
-      location.max = Math.round(range.max * 100);
-      location.value = Math.round(range.initial * 100);
-      location.setAttribute('aria-label', lower ? 'Pass height below the cascade' : 'Pass height above the cascade');
-    }
+  function syncGaps() {
     selects.forEach((select, slot) => {
-      select.value = pair[slot];
-      const swatch = select.previousElementSibling.querySelector('i');
-      swatch.style.backgroundColor = model.stems.has(pair[slot])
-        ? 'var(' + model.lowerSelectionColors[slot] + ')'
-        : select.selectedOptions[0]?.parentElement.dataset.color || '';
-      for (const option of select.options) option.disabled = Boolean(option.value && option.value === pair[1 - slot]);
+      select.value = gaps[slot];
+      for (const option of select.options) option.disabled = Boolean(option.value && gaps.includes(option.value) && gaps[slot] !== option.value);
     });
-    scene.setPair(pair);
+    scene.setSelection({ entry: gaps.slice(0, 2), exit: gaps.slice(2) });
+  }
+
+  function setGap(index, id) {
+    const zoneBefore = gapZone();
+    const existing = gaps.indexOf(id);
+    if (id && existing >= 0) gaps[existing] = '';
+    gaps[index] = id;
+    const empty = gaps.indexOf('');
+    nextPick = empty >= 0 ? empty : (index + 1) % 4;
+    if (gapZone() !== zoneBefore) location.value = 50;
+    finishedMessage = '';
+    syncGaps();
     updateControls();
   }
 
-  objectButtons.forEach((button) => button.addEventListener('click', () => chooseObject(button.dataset.object)));
+  objectButtons.forEach(button => button.addEventListener('click', () => chooseObject(button.dataset.object)));
   connected.addEventListener('change', () => {
     recordEdit();
     state.connected = connected.checked;
-    showState();
+    if (state.connected && (object === 'left' || object === 'right')) object = 'risers';
+    refresh();
     save();
   });
-  straighten.addEventListener('click', () => {
-    recordEdit();
-    state.straighten = !state.straighten;
-    showState();
-    save();
+  modeButtons.forEach(button => button.addEventListener('click', () => chooseMode(button.dataset.modeButton)));
+  viewButtons.forEach(button => button.addEventListener('click', () => chooseView(button.dataset.view)));
+  selects.forEach((select, index) => select.addEventListener('change', () => setGap(index, select.value)));
+  location.addEventListener('input', updateControls);
+  swapButton.addEventListener('click', () => {
+    gaps = [...gaps.slice(2), ...gaps.slice(0, 2)];
+    finishedMessage = '';
+    syncGaps();
+    updateControls();
   });
-  modeButtons.forEach((button) => button.addEventListener('click', () => chooseMode(button.dataset.modeButton)));
-  viewButtons.forEach((button) => button.addEventListener('click', () => chooseView(button.dataset.view)));
-  selects.forEach((select, index) => select.addEventListener('change', () => setPair(index, select.value)));
+  clearButton.addEventListener('click', () => {
+    gaps = ['', '', '', ''];
+    nextPick = 0;
+    finishedMessage = '';
+    syncGaps();
+    updateControls();
+  });
   byId('zoom-in').addEventListener('click', () => scene.changeZoom(1.15));
   byId('zoom-out').addEventListener('click', () => scene.changeZoom(1 / 1.15));
 
@@ -324,39 +336,17 @@
     setWindowExpanded(false);
   });
 
-  for (const input of [...axes, fold]) {
-    let recorded = false;
-    input.addEventListener('change', () => { recorded = false; save(); });
-    input.addEventListener('input', () => {
-      if (animating) return;
-      if (!recorded) {
-        recordEdit();
-        recorded = true;
-      }
-      if (input === fold) {
-        state.fold = Number(fold.value) / 100;
-        byId('fold-value').value = fold.value + '%';
-      } else {
-        const axis = input.dataset.axis;
-        model.setRotationAxis(state, object, axis, radians(Number(input.value)));
-        input.nextElementSibling.value = input.value + '°';
-      }
-      scene.updateAssembly(state);
-      updateControls();
-    });
-  }
-
   function undo() {
     if (animating || !history.length) return;
     gesture = null;
+    preview = null;
     ({ state, dirty } = history.pop());
     finishedMessage = 'Last change undone.';
-    showState();
+    refresh();
     save();
   }
-
   undoButton.addEventListener('click', undo);
-  window.addEventListener('keydown', (event) => {
+  window.addEventListener('keydown', event => {
     if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.code !== 'KeyZ') return;
     if (!animating && history.length) {
       event.preventDefault();
@@ -366,88 +356,223 @@
 
   resetButton.addEventListener('click', () => {
     gesture = null;
+    preview = null;
     recordEdit();
     state = model.initialState();
     dirty = false;
-    setPair(0, '');
-    setPair(1, '');
+    object = 'canopy';
+    gaps = ['', '', '', ''];
     nextPick = 0;
+    syncGaps();
     chooseView('iso');
     chooseMode('direct');
-    showState();
+    refresh();
     save();
   });
 
+  function animate(duration, frame, done) {
+    animating = true;
+    updateControls();
+    const start = performance.now();
+    const length = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : duration;
+    function step(now) {
+      const t = length ? Math.min(1, (now - start) / length) : 1;
+      frame(t * t * (3 - 2 * t));
+      if (t < 1) requestAnimationFrame(step);
+      else {
+        animating = false;
+        done();
+        refresh();
+        save();
+      }
+    }
+    requestAnimationFrame(step);
+  }
+
+  function outcome(result, message) {
+    if (result.op) return message;
+    return state.ops.length ? message + ' It cancelled or merged with an earlier move.' : message + ' The lines are untangled.';
+  }
+
+  function grow(op, message) {
+    finishedMessage = message;
+    if (!op) {
+      refresh();
+      save();
+      return;
+    }
+    animate(650, t => {
+      op.grow = Math.max(0.02, t);
+      show();
+    }, () => { delete op.grow; });
+  }
+
+  function commitTwist(halfTurns, fromAngle) {
+    if (!halfTurns) {
+      if (!fromAngle) return;
+      const start = fromAngle;
+      animate(180, t => {
+        preview = model.twistPreview(state, object, start * (1 - t));
+        show();
+      }, () => { preview = null; });
+      return;
+    }
+    const target = halfTurns * Math.PI;
+    const start = fromAngle ?? 0;
+    animate(fromAngle === undefined ? 600 : 200, t => {
+      preview = model.twistPreview(state, object, start + (target - start) * t);
+      show();
+    }, () => {
+      preview = null;
+      recordEdit();
+      const result = model.addTwist(state, object, halfTurns);
+      finishedMessage = outcome(result, 'Twisted the ' + bodyNames[body()] + ' ' + (halfTurns > 0 ? 'clockwise' : 'counterclockwise') + ' by ' + Math.abs(halfTurns) * 180 + '°.');
+    });
+  }
+
+  function commitFlip(axis, turns) {
+    if (!turns) return;
+    recordEdit();
+    const result = model.addFlip(state, object, axis, turns);
+    const direction = axis === 'x' ? (turns > 0 ? 'Flipped forward' : 'Flipped back') : (turns > 0 ? 'Rolled left' : 'Rolled right');
+    const done = direction.split(' ');
+    grow(result.op, outcome(result, done[0] + ' the ' + bodyNames[body()] + ' ' + done[1] + ' by ' + Math.abs(turns) * 360 + '°.'));
+  }
+
+  opButtons.forEach(button => button.addEventListener('click', () => {
+    if (animating) return;
+    const turn = Number(button.dataset.turn);
+    if (button.dataset.op === 'twist') commitTwist(turn);
+    else commitFlip(button.dataset.axis, turn);
+  }));
+
+  passButton.addEventListener('click', () => {
+    if (animating) return;
+    const request = passRequest();
+    const error = model.validatePass(state, request);
+    if (error) {
+      finishedMessage = error;
+      updateControls();
+      return;
+    }
+    recordEdit();
+    const result = model.addPass(state, request);
+    grow(result.op, outcome(result, 'Passed the ' + bodyNames[body()] + ' through ' + request.entry.join('|') + ' and out through ' + request.exit.join('|') + '.'));
+  });
+
+  function tiltObjects() {
+    const current = body();
+    if (current === 'canopy') return ['canopy'];
+    if (current === 'rig') return ['risers', 'left', 'right'];
+    return [current];
+  }
+
+  function nearestAxis(vector) {
+    const horizontal = new THREE.Vector3(vector.x, 0, vector.z);
+    if (Math.abs(horizontal.x) >= Math.abs(horizontal.z)) return { name: 'x', sign: Math.sign(horizontal.x) || 1, vector: new THREE.Vector3(Math.sign(horizontal.x) || 1, 0, 0) };
+    return { name: 'z', sign: Math.sign(horizontal.z) || 1, vector: new THREE.Vector3(0, 0, Math.sign(horizontal.z) || 1) };
+  }
+
   const canvas = scene.canvas;
-  canvas.addEventListener('contextmenu', (event) => event.preventDefault());
-  canvas.addEventListener('wheel', (event) => {
+  canvas.addEventListener('contextmenu', event => event.preventDefault());
+  canvas.addEventListener('wheel', event => {
     event.preventDefault();
     scene.changeZoom(Math.exp(-event.deltaY * 0.0013));
   }, { passive: false });
 
-  canvas.addEventListener('pointerdown', (event) => {
+  canvas.addEventListener('pointerdown', event => {
     if (gesture || (event.button !== 0 && event.button !== 2)) return;
     const primary = event.button === 0;
     const selecting = primary && mode === 'lines' && !animating;
-    const body = primary && !selecting && !animating ? scene.pickBody(event) : null;
-    if (body) chooseObject(body);
-    const pan = !primary || (!body && event.shiftKey);
+    const picked = primary && !selecting && !animating ? scene.pickBody(event) : null;
+    if (picked) chooseObject(picked);
+    const pan = !primary || (!picked && event.shiftKey);
     let action = 'orbit';
     if (pan) action = 'pan';
-    else if (body) action = mode === 'move' ? 'move' : 'rotate';
+    else if (picked) action = mode === 'move' ? 'move' : 'rotate';
     gesture = {
-      id: event.pointerId, x: event.clientX, y: event.clientY,
-      startX: event.clientX, startY: event.clientY, distance: 0,
-      action, object, selecting: selecting && !pan, edited: false,
-      viewRotation: action === 'rotate' ? scene.viewRotation() : null,
+      id: event.pointerId, x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY,
+      distance: 0, action, selecting: selecting && !pan, edited: false, kind: null, angle: 0,
     };
     canvas.setPointerCapture(event.pointerId);
   });
 
-  canvas.addEventListener('pointermove', (event) => {
+  canvas.addEventListener('pointermove', event => {
     if (mode === 'lines' && !gesture) {
       const id = scene.pickLine(event);
       tip.hidden = !id;
-      tip.textContent = model.stems.has(id) ? id + ' · lower line' : id || '';
+      tip.textContent = id ? id + (model.zoneOf(id) === 'lower' ? ' · lower line' : ' · upper line') : '';
       tip.style.left = Math.min(event.offsetX, viewport.clientWidth - tip.offsetWidth - 13) + 'px';
       tip.style.top = Math.min(event.offsetY, viewport.clientHeight - 33) + 'px';
       scene.setHover(id);
       return;
     }
     if (!gesture || event.pointerId !== gesture.id) return;
-    let dx = event.clientX - gesture.x;
-    let dy = event.clientY - gesture.y;
-    const firstMove = gesture.distance < 3;
+    const dx = event.clientX - gesture.x;
+    const dy = event.clientY - gesture.y;
     gesture.x = event.clientX;
     gesture.y = event.clientY;
     gesture.distance += Math.abs(dx) + Math.abs(dy);
     if (gesture.distance < 3) return;
-    if (firstMove) {
-      dx = event.clientX - gesture.startX;
-      dy = event.clientY - gesture.startY;
-    }
-
     if (gesture.action === 'pan') {
       scene.pan(dx, dy);
       return;
     }
     if (gesture.action === 'orbit' || animating) {
-      viewButtons.forEach((button) => button.setAttribute('aria-pressed', 'false'));
+      viewButtons.forEach(button => button.setAttribute('aria-pressed', 'false'));
       scene.orbit(dx, dy);
       return;
     }
-
-    if (!gesture.edited) {
-      recordEdit();
-      gesture.edited = true;
-    }
     if (gesture.action === 'move') {
-      model.translate(state, gesture.object, scene.screenOffset(dx, dy, event.shiftKey));
-    } else {
-      const drag = event.shiftKey ? [0, 0, dx] : [dy, dx, 0];
-      model.rotateFromView(state, gesture.object, gesture.viewRotation, model.vector(drag).multiplyScalar(0.011));
+      const current = body();
+      if (current !== 'canopy' && current !== 'rig') {
+        finishedMessage = 'Move works on the canopy and the rig. Connect the risers to move them together.';
+        updateControls();
+        return;
+      }
+      if (!gesture.edited) {
+        recordEdit();
+        gesture.edited = true;
+      }
+      const offset = scene.screenOffset(dx, dy, event.shiftKey);
+      const key = current === 'canopy' ? 'canopy' : 'rig';
+      const next = state.offsets[key].map((value, i) => value + offset.getComponent(i));
+      const other = state.offsets[key === 'canopy' ? 'rig' : 'canopy'];
+      const height = key === 'canopy' ? next[1] - other[1] : other[1] - next[1];
+      if (height < -2.5) next[1] = key === 'canopy' ? other[1] - 2.5 : other[1] + 2.5;
+      state.offsets[key] = next;
+      show();
+      return;
     }
-    showState();
+    if (!gesture.kind) {
+      const totalX = event.clientX - gesture.startX;
+      const totalY = event.clientY - gesture.startY;
+      if (Math.hypot(totalX, totalY) < 6) return;
+      const { right, toward } = scene.screenAxes();
+      if (event.shiftKey) {
+        gesture.kind = 'flip';
+        gesture.axis = nearestAxis(toward);
+        gesture.useX = true;
+      } else if (Math.abs(totalX) > Math.abs(totalY)) {
+        gesture.kind = 'twist';
+        gesture.sign = Math.sign(-toward.z * right.x + toward.x * right.z) || 1;
+      } else {
+        gesture.kind = 'flip';
+        gesture.axis = nearestAxis(right);
+        gesture.useX = false;
+      }
+    }
+    if (gesture.kind === 'twist') {
+      gesture.angle += dx * dragTurnRate * gesture.sign;
+      preview = model.twistPreview(state, object, gesture.angle);
+      show();
+    } else {
+      gesture.angle += (gesture.useX ? dx : dy) * dragTurnRate;
+      scene.setTilt({ objects: tiltObjects(), axis: gesture.axis.vector, angle: gesture.angle });
+      const turns = Math.round(gesture.angle / (Math.PI * 2));
+      finishedMessage = turns ? 'Release to ' + (gesture.axis.name === 'x' ? 'flip' : 'roll') + ' by ' + turns * 360 + '°.' : 'Keep dragging for a full turn.';
+      updateControls();
+    }
   });
 
   canvas.addEventListener('pointerleave', () => {
@@ -455,133 +580,39 @@
     scene.setHover(null);
   });
 
-  canvas.addEventListener('pointerup', (event) => {
+  canvas.addEventListener('pointerup', event => {
     if (!gesture || event.pointerId !== gesture.id) return;
     if (gesture.selecting && gesture.distance < 3 && !animating) {
       const id = scene.pickLine(event);
       if (id) {
-        const index = pair.indexOf(id);
+        const index = gaps.indexOf(id);
         if (index >= 0) {
-          setPair(index, '');
+          setGap(index, '');
           nextPick = index;
-        } else {
-          setPair(nextPick, id);
-        }
+        } else setGap(nextPick, id);
       }
     }
     finishGesture();
   });
 
-  canvas.addEventListener('lostpointercapture', (event) => {
+  canvas.addEventListener('lostpointercapture', event => {
     if (gesture?.id === event.pointerId) finishGesture();
   });
 
   function finishGesture() {
-    if (gesture.edited) save();
+    const done = gesture;
     gesture = null;
-  }
-
-  function animate(sample, commit) {
-    if (animating) return;
-    gesture = null;
-    recordEdit();
-    animating = true;
-    chooseMode('direct');
-    updateControls();
-    const start = performance.now();
-    const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1500;
-    function frame(now) {
-      const t = duration ? model.clamp((now - start) / duration, 0, 1) : 1;
-      if (t < 1) {
-        scene.updateAssembly(sample(t * t * (3 - 2 * t)), true);
-        requestAnimationFrame(frame);
-      } else {
-        commit();
-        animating = false;
-        showState();
-        save();
-      }
+    if (done.action === 'move' && done.edited) save();
+    if (done.kind === 'twist') commitTwist(Math.round(done.angle / Math.PI), done.angle);
+    if (done.kind === 'flip') {
+      scene.setTilt(null);
+      finishedMessage = '';
+      commitFlip(done.axis.name, Math.round(done.axis.sign * done.angle / (Math.PI * 2)));
+      updateControls();
     }
-    requestAnimationFrame(frame);
   }
 
-  turnButtons.forEach(button => button.addEventListener('click', () => {
-    const angle = Number(button.dataset.turn) * Math.PI * 2;
-    const axis = button.dataset.turnAxis;
-    const both = object === 'risers';
-    const canopy = object === 'canopy';
-    const start = model.centerOf(state, object);
-    const other = model.centerOf(state, canopy ? 'risers' : 'canopy');
-    animate(t => {
-      const next = structuredClone(state);
-      next.spine = ['risers', 'canopy'].map(key => model.centerOf(state, key).toArray());
-      model.rotate(next, object, axis, angle * t);
-      if (axis === 'x' && (both || canopy)) {
-        const sweep = Math.sin(Math.PI * t) ** 2;
-        const delta = other.clone().sub(start).multiplyScalar(sweep * (both ? 0.55 : 1));
-        delta.z += Math.sin(angle * t) * 1.4;
-        if (canopy) next.fold += (1 - next.fold) * sweep;
-        model.translate(next, object, delta);
-      }
-      return next;
-    }, () => model.rotate(state, object, axis, angle));
-  }));
-
-  function passThroughPair(tumble) {
-    if (animating || !validPair() || (tumble && !canTumbleSingleRiser())) return;
-    const pass = { object, pair: [...pair], location: Number(location.value) / 100,
-      turns: reverse.checked ? -1 : 1 };
-    if (tumble) pass.kind = 'riser-tumble';
-    const finalState = structuredClone(state);
-    model.addPass(finalState, pass);
-    const reversing = finalState.passes.length < state.passes.length;
-    const paths = model.routes(state);
-    const [a, b] = pair.map(id => {
-      const points = model.pathFor(paths, id);
-      return points[Math.round(pass.location * (points.length - 1))];
-    });
-    const center = a.clone().lerp(b, 0.5);
-    const harness = state.connected && object === 'risers' ? model.harnessFrame(state) : null;
-    const guided = harness || object === 'canopy' || tumble || model.passRange(pair) === model.lowerPass;
-    const start = harness ? harness.center : model.centerOf(state, object);
-    const across = b.clone().sub(a);
-    if (across.lengthSq() < 1e-8) across.set(1, 0, 0);
-    across.normalize();
-    const normal = across.clone().cross(Math.abs(across.y) < 0.95
-      ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1)).normalize();
-    const radius = harness ? Math.hypot(Math.max(0.6, harness.span / 2 + 0.1), 0.7) : 0.85;
-    animate(t => {
-      const next = structuredClone(state);
-      next.spine = ['risers', 'canopy'].map(key => model.centerOf(state, key).toArray());
-      const travel = Math.sin(Math.PI * t) ** 2;
-      const offset = center.clone().sub(start).multiplyScalar(travel);
-      offset.addScaledVector(normal, -Math.sin(2 * Math.PI * t) * pass.turns * Math.max(1, radius));
-      if (t > 0.5) offset.addScaledVector(across, 2 * radius * Math.sin(2 * Math.PI * t) ** 2);
-      model.translate(next, object, offset);
-      if (object === 'canopy') next.fold += (1 - next.fold) * travel;
-      if (tumble) {
-        model.rotate(next, object, 'x', pass.turns * Math.PI * 2 * t);
-        next.angles[object].x = state.angles[object].x;
-      }
-      const progress = guided ? model.clamp((t - 0.68) / 0.32, 0, 1) : t;
-      if (guided && t > 0.32 && t < 0.68) {
-        const opening = Math.sin(Math.PI * (t - 0.32) / 0.36) ** 2;
-        next.previewGap = { pair: pass.pair, location: pass.location, across: across.toArray(),
-          center: center.toArray(), clearance: 2.2 * radius, opening };
-      }
-      if (reversing) next.passes.at(-1).progress = 1 - progress;
-      else next.passes.push({ ...pass, progress });
-      return next;
-    }, () => {
-      state = finalState;
-      finishedMessage = (tumble ? 'Riser flipped through ' : 'Passed through ') + pass.pair.join(' and ') + '.';
-    });
-  }
-
-  passButton.addEventListener('click', () => passThroughPair(false));
-  tumblePassButton.addEventListener('click', () => passThroughPair(true));
-
-  selects[0].value = '';
-  selects[1].value = '';
-  showState();
+  syncGaps();
+  chooseMode('direct');
+  refresh();
 })();

@@ -1,0 +1,453 @@
+function createUntanglerScene(host, model) {
+  const {
+    AmbientLight, BoxGeometry, BufferGeometry, CatmullRomCurve3, Color,
+    DirectionalLight, DoubleSide, GridHelper, Group, HemisphereLight,
+    Line, LineBasicMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial,
+    OrthographicCamera, Raycaster, Scene, SphereGeometry, Spherical, TorusGeometry,
+    TubeGeometry, Vector2, Vector3, WebGLRenderer,
+  } = THREE;
+
+  const renderer = new WebGLRenderer({ alpha: true, antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+  renderer.setClearColor(0x151c22, 0);
+  renderer.domElement.setAttribute('aria-label', 'Interactive 3D model of the PD Horizon 150');
+  host.prepend(renderer.domElement);
+
+  const scene = new Scene();
+  scene.add(new HemisphereLight(0xf6f7ff, 0x748391, 2.15));
+  scene.add(new AmbientLight(0xffffff, 0.35));
+  const sun = new DirectionalLight(0xffedda, 2.4);
+  sun.position.set(-3, 8, 5);
+  scene.add(sun);
+  const fill = new DirectionalLight(0xb5d9ff, 0.85);
+  fill.position.set(4, 1, -4);
+  scene.add(fill);
+
+  const floor = new GridHelper(44, 44, 0xffffff, 0xd3d3d3);
+  floor.position.y = -6.15;
+  floor.material.transparent = true;
+  floor.material.opacity = 0.51;
+  scene.add(floor);
+
+  const camera = new OrthographicCamera(-7, 7, 7, -7, 0.1, 100);
+  const homeTarget = new Vector3(0, 0.1, 0);
+  const target = homeTarget.clone();
+  const rotation = new Spherical(25, 1.00, 0.33);
+  let zoom = 1;
+  let framingAspect = null;
+  const ray = new Raycaster();
+  ray.params.Line.threshold = 0.10;
+  const canopy = new Group();
+  const bodyMeshes = [];
+  scene.add(canopy);
+
+  const panels = [];
+  const palette = [0xd36d36, 0xf5c391, 0x348687, 0xf4efe0, 0x348687, 0xf5c391, 0xd36d36];
+  for (let i = 0; i < 7; i++) {
+    const left = -1 + 2 * i / 7;
+    const right = left + 2 / 7;
+    function surface(color, vertex) {
+      const geometry = new THREE.PlaneGeometry(1, 1, 10, 8);
+      const mesh = new Mesh(geometry, new MeshStandardMaterial({ color, roughness: 0.9, side: DoubleSide }));
+      mesh.userData.object = 'canopy';
+      canopy.add(mesh);
+      bodyMeshes.push(mesh);
+      panels.push({ geometry, vertex });
+    }
+    for (const skin of [0, 1]) {
+      surface(palette[i], (x, z, fold) => model.canopyPoint(left + (right - left) * x, z, fold, skin));
+    }
+    for (const edge of i === 6 ? [left, right] : [left]) {
+      surface(0x496466, (skin, z, fold) => model.canopyPoint(edge, z, fold, skin));
+    }
+    surface(0x263c40, (x, skin, fold) => model.canopyPoint(left + (right - left) * x, 0.12, fold, skin));
+  }
+
+  function updateCanopy(fold) {
+    for (const { geometry, vertex } of panels) {
+      const { position, uv } = geometry.attributes;
+      for (let i = 0; i < position.count; i++) {
+        const point = vertex(uv.getX(i), uv.getY(i), fold);
+        position.setXYZ(i, point.x, point.y, point.z);
+      }
+      position.needsUpdate = true;
+      geometry.computeVertexNormals();
+      geometry.computeBoundingSphere();
+    }
+  }
+
+  function makeRiser(key, side) {
+    const group = new Group();
+    scene.add(group);
+    const nylon = new MeshStandardMaterial({ color: 0x293140, roughness: 0.97 });
+    const metal = new MeshStandardMaterial({ color: 0x97a8bc, metalness: 0.6, roughness: 0.32 });
+    const fabric = new MeshStandardMaterial({ color: 0xea4b3d, roughness: 0.83 });
+    const accent = new MeshBasicMaterial({ color: side < 0 ? '#ffc078' : '#6eddd6' });
+    function add(mesh, position) {
+      mesh.position.set(...position);
+      mesh.userData.object = key;
+      group.add(mesh);
+      bodyMeshes.push(mesh);
+      return mesh;
+    }
+    add(new Mesh(new BoxGeometry(0.19, 0.88, 0.072), nylon), [0, -0.19, 0]);
+    for (const depth of [-0.16, 0.16]) {
+      const strap = add(new Mesh(new BoxGeometry(0.18, 0.58, 0.06), nylon), [0, 0, depth / 2]);
+      strap.rotation.x = Math.sign(depth) * 0.30;
+      add(new Mesh(new BoxGeometry(0.25, 0.08, 0.08), metal), [0, 0.27, depth]);
+    }
+    add(new Mesh(new BoxGeometry(0.146, 0.20, 0.013), accent), [0, 0.12, 0.043]);
+    const buckle = add(new Mesh(new TorusGeometry(0.131, 0.033, 8, 20), metal), model.riserAttachment);
+    buckle.scale.y = 1.28;
+    const handle = add(new Mesh(new TorusGeometry(0.145, 0.036, 8, 24), fabric), [side * 0.241, -0.155, 0.04]);
+    handle.scale.y = 1.19;
+    return group;
+  }
+
+  const bodies = { canopy, left: makeRiser('left', -1), right: makeRiser('right', 1) };
+  const harness = new Group();
+  scene.add(harness);
+  const packMaterial = new MeshStandardMaterial({ color: 0x566579, roughness: 0.92 });
+  const webbing = new MeshStandardMaterial({ color: 0x384252, roughness: 0.97 });
+  const harnessUp = new Vector3(0, 1, 0);
+  function harnessPart(size, position, material) {
+    const mesh = new Mesh(new BoxGeometry(...size), material);
+    mesh.position.fromArray(position);
+    mesh.userData.object = 'risers';
+    harness.add(mesh);
+    bodyMeshes.push(mesh);
+    return mesh;
+  }
+  harnessPart([1.08, 1.02, 0.46], model.harnessOffset, packMaterial);
+  harnessPart([1.01, 0.39, 0.08], [0, -0.33, -0.40], webbing);
+  harnessPart([0.95, 0.12, 0.08], [0, -0.89, 0.08], webbing);
+  const straps = [-1, 1].map(() => harnessPart([0.15, 1, 0.09], [0, 0, 0], webbing));
+  const bodyMaterials = new Map(bodyMeshes.map(mesh => [
+    mesh.material, { object: mesh.userData.object, color: mesh.material.color.clone() },
+  ]));
+  const objectTint = new Color();
+
+  function updateHarness(state) {
+    harness.visible = state.connected;
+    if (!harness.visible) return;
+    const { position, rotation, span } = model.harnessFrame(state);
+    harness.position.copy(position);
+    harness.quaternion.copy(rotation);
+    straps.forEach((strap, index) => {
+      const side = index === 0 ? -1 : 1;
+      const start = new Vector3(side * span / 2, 0, 0);
+      const end = new Vector3(side * 0.41, -0.45, 0.08);
+      const direction = end.clone().sub(start);
+      strap.position.copy(start).lerp(end, 0.5);
+      strap.scale.y = direction.length();
+      strap.quaternion.setFromUnitVectors(harnessUp, direction.normalize());
+    });
+  }
+  const threads = new Map();
+  function makeThread(id, colorToken) {
+    const material = new LineBasicMaterial({ transparent: true, opacity: 0.91 });
+    const thread = new Line(new BufferGeometry(), material);
+    thread.userData.line = id;
+    thread.userData.colorToken = colorToken;
+    scene.add(thread);
+    threads.set(id, thread);
+  }
+  for (const line of model.lines) {
+    makeThread(line.id, model.groups[line.group].color);
+  }
+  for (const stem of model.stems.values()) makeThread(stem.id, model.stemColor);
+
+  const attachments = new Group();
+  attachments.visible = false;
+  scene.add(attachments);
+  const markerGeometry = new SphereGeometry(1, 10, 8);
+  const markers = new Map();
+  const branchStems = new Map();
+  for (const line of model.lines) {
+    branchStems.set(line.id, line.stem);
+    const marker = new Mesh(markerGeometry, new MeshBasicMaterial({ depthTest: false, depthWrite: false, transparent: true }));
+    marker.renderOrder = 1;
+    attachments.add(marker);
+    markers.set(line.id, marker);
+  }
+
+  const badges = ['left', 'right'].map((name) => host.querySelector('[data-badge="' + name + '"]'));
+  const clickableLines = [...threads.values()];
+  const curves = new Map();
+  const highlights = new Map();
+  let selectionColors;
+  let currentFold = NaN;
+  let selectedPair = [null, null];
+  let hovering = null;
+  let pendingActive = false;
+  let selectedObject = 'canopy';
+
+  function objectIsSelected(object) {
+    return object === selectedObject || (selectedObject === 'risers' && object !== 'canopy');
+  }
+
+  function updateObjectHighlight() {
+    for (const [material, { object, color }] of bodyMaterials) {
+      material.color.copy(color);
+      if (objectIsSelected(object)) material.color.lerp(objectTint, object === 'canopy' ? 0.075 : 0.16);
+    }
+    for (const badge of badges) {
+      badge.classList.toggle('is-selected', objectIsSelected(badge.dataset.badge));
+    }
+  }
+
+  function setSelectedObject(object) {
+    if (selectedObject === object) return;
+    selectedObject = object;
+    updateObjectHighlight();
+    render();
+  }
+
+  function updateGeometry(shape, points) {
+    shape.geometry.dispose();
+    shape.geometry = new BufferGeometry().setFromPoints(points);
+  }
+
+  function updateHighlights() {
+    const colors = new Map();
+    function highlightBranch(id) {
+      const color = threads.get(id).material.color;
+      if (!colors.has(id)) colors.set(id, color);
+      const stem = branchStems.get(id);
+      if (!colors.has(stem)) colors.set(stem, color);
+    }
+    selectedPair.forEach((id, index) => {
+      if (!threads.has(id)) return;
+      const stem = model.stems.get(id);
+      if (stem) {
+        colors.set(id, selectionColors[index]);
+        for (const branch of stem.branches) colors.set(branch, threads.get(branch).material.color);
+      } else highlightBranch(id);
+    });
+    if (branchStems.has(hovering)) highlightBranch(hovering);
+    else if (hovering && !colors.has(hovering)) colors.set(hovering, threads.get(hovering).material.color);
+    for (const [id, line] of threads) {
+      line.material.opacity = colors.has(id) ? 1 : pendingActive ? 0.60 : 0.91;
+    }
+    for (const [id, mesh] of highlights) {
+      if (colors.has(id)) continue;
+      scene.remove(mesh);
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+      highlights.delete(id);
+    }
+    for (const [id, color] of colors) {
+      const curve = curves.get(id);
+      if (!curve) continue;
+      const mesh = highlights.get(id);
+      if (mesh) {
+        mesh.material.color.set(color);
+        if (mesh.userData.curve === curve) continue;
+        mesh.geometry.dispose();
+        mesh.geometry = new TubeGeometry(curve, curve.points.length, 0.023, 6, false);
+        mesh.userData.curve = curve;
+      } else {
+        const highlight = new Mesh(new TubeGeometry(curve, curve.points.length, 0.023, 6, false),
+          new MeshBasicMaterial({ color }));
+        highlight.userData.curve = curve;
+        scene.add(highlight);
+        highlights.set(id, highlight);
+      }
+    }
+  }
+
+  function updateAssembly(state, pending) {
+    for (const [key, body] of Object.entries(bodies)) {
+      body.position.fromArray(state.poses[key].position);
+      body.quaternion.fromArray(state.poses[key].rotation);
+    }
+    updateHarness(state);
+    if (currentFold !== state.fold) {
+      updateCanopy(state.fold);
+      currentFold = state.fold;
+    }
+
+    const routes = model.routes(state);
+    for (const stem of model.stems.values()) {
+      const path = model.pathFor(routes, stem.id);
+      const points = path.slice(0, model.junctionIndex(path) + 1);
+      curves.set(stem.id, new CatmullRomCurve3(points));
+      updateGeometry(threads.get(stem.id), points);
+    }
+    for (const [id, points] of routes) {
+      const branch = points.slice(model.junctionIndex(points));
+      markers.get(id).position.copy(points.at(-1));
+      curves.set(id, new CatmullRomCurve3(branch));
+      updateGeometry(threads.get(id), branch);
+    }
+    pendingActive = Boolean(pending);
+    updateHighlights();
+    render();
+  }
+
+  function setPair(pair) {
+    selectedPair = [...pair];
+    updateHighlights();
+    render();
+  }
+
+  function setHover(id) {
+    if (id === hovering) return;
+    hovering = id;
+    updateHighlights();
+    render();
+  }
+
+  function showAttachments(visible) {
+    attachments.visible = visible;
+    render();
+  }
+
+  function updateTheme() {
+    const style = getComputedStyle(host);
+    const color = token => style.getPropertyValue(token).trim();
+    selectionColors = model.lowerSelectionColors.map(color);
+    objectTint.set(color('--focus'));
+    updateObjectHighlight();
+    floor.material.color.set(color('--grid-line'));
+    for (const thread of threads.values()) thread.material.color.set(color(thread.userData.colorToken));
+    for (const [id, marker] of markers) marker.material.color.copy(threads.get(id).material.color);
+    updateHighlights();
+    render();
+  }
+
+  function render() {
+    const { width, height } = host.getBoundingClientRect();
+    if (!width || !height) return;
+    const bounds = 6.2 / zoom;
+    const frameHeight = framingAspect ? Math.min(height, width / framingAspect) : height;
+    const frameWidth = framingAspect ? frameHeight * framingAspect : width;
+    const scale = Math.max(bounds / frameHeight, bounds * 0.92 / frameWidth);
+    camera.left = -width * scale;
+    camera.right = -camera.left;
+    camera.top = height * scale;
+    camera.bottom = -camera.top;
+    camera.position.setFromSpherical(rotation).add(target);
+    camera.lookAt(target);
+    camera.updateProjectionMatrix();
+    if (attachments.visible) {
+      for (const [id, marker] of markers) {
+        const selected = selectedPair.includes(id) || selectedPair.includes(branchStems.get(id));
+        const active = selected || id === hovering;
+        marker.scale.setScalar(scale * (active ? 11 : 7));
+        marker.renderOrder = active ? 2 : 1;
+      }
+    }
+    renderer.render(scene, camera);
+
+    for (const [index, badge] of badges.entries()) {
+      const key = index === 0 ? 'left' : 'right';
+      const point = new Vector3(index === 0 ? -0.4 : 0.4, -0.51, 0.07)
+        .applyQuaternion(bodies[key].quaternion).add(bodies[key].position).project(camera);
+      badge.style.left = ((point.x + 1) * width / 2) + 'px';
+      badge.style.top = ((1 - point.y) * height / 2) + 'px';
+      badge.hidden = Math.abs(point.x) > 0.91 || Math.abs(point.y) > 0.87;
+    }
+  }
+
+  new ResizeObserver(() => {
+    renderer.setSize(host.clientWidth, host.clientHeight, false);
+    render();
+  }).observe(host);
+
+  function setFramingAspect(aspect) {
+    framingAspect = aspect;
+    render();
+  }
+
+  function setView(view) {
+    target.copy(homeTarget);
+    zoom = 1;
+    if (view === 'top') rotation.set(25, 0.015, 0);
+    else if (view === 'front') rotation.set(25, Math.PI / 2, 0);
+    else rotation.set(25, 1.00, 0.33);
+    render();
+  }
+
+  function orbit(dx, dy) {
+    rotation.theta -= dx * 0.009;
+    rotation.phi = model.clamp(rotation.phi - dy * 0.009, 0.015, Math.PI - 0.015);
+    render();
+  }
+
+  function screenOffset(dx, dy, depth = false) {
+    const ratioX = (camera.right - camera.left) / Math.max(host.clientWidth, 1);
+    const ratioY = (camera.top - camera.bottom) / Math.max(host.clientHeight, 1);
+    return new Vector3(dx * ratioX, depth ? 0 : -dy * ratioY, depth ? dy * ratioY : 0)
+      .applyQuaternion(camera.quaternion);
+  }
+
+  function pan(dx, dy) {
+    target.sub(screenOffset(dx, dy));
+    render();
+  }
+
+  function changeZoom(amount) {
+    zoom = model.clamp(zoom * amount, 0.42, 4.5);
+    render();
+  }
+
+  function pick(event, options) {
+    const rect = host.getBoundingClientRect();
+    ray.setFromCamera(new Vector2((event.clientX - rect.left) / rect.width * 2 - 1,
+      1 - (event.clientY - rect.top) / rect.height * 2), camera);
+    return ray.intersectObjects(options.filter(object => object.parent.visible), false);
+  }
+
+  function pickLine(event) {
+    if (attachments.visible) {
+      const bounds = host.getBoundingClientRect();
+      const point = new Vector3();
+      let nearest = null;
+      let distance = 7 ** 2;
+      let depth = Infinity;
+      for (const [id, marker] of markers) {
+        point.copy(marker.position).project(camera);
+        if (Math.abs(point.z) > 1) continue;
+        const dx = bounds.left + (point.x + 1) * bounds.width / 2 - event.clientX;
+        const dy = bounds.top + (1 - point.y) * bounds.height / 2 - event.clientY;
+        const offset = dx * dx + dy * dy;
+        if (offset > distance || (offset === distance && point.z >= depth)) continue;
+        nearest = id;
+        distance = offset;
+        depth = point.z;
+      }
+      if (nearest) return nearest;
+    }
+    const hits = pick(event, [...bodyMeshes, ...clickableLines]);
+    let best = null;
+    let distance = Infinity;
+    for (const hit of hits) {
+      const id = hit.object.userData.line;
+      if (!id) break;
+      const fromPointer = ray.ray.distanceSqToPoint(hit.point);
+      if (fromPointer >= distance) continue;
+      best = id;
+      distance = fromPointer;
+    }
+    return best;
+  }
+
+  function pickBody(event) {
+    const index = badges.findIndex(badge => {
+      if (badge.hidden) return false;
+      const bounds = badge.getBoundingClientRect();
+      return event.clientX >= bounds.left && event.clientX <= bounds.right &&
+        event.clientY >= bounds.top && event.clientY <= bounds.bottom;
+    });
+    if (index !== -1) return badges[index].dataset.badge;
+    return pick(event, bodyMeshes)[0]?.object.userData.object || null;
+  }
+
+  updateTheme();
+  return {
+    canvas: renderer.domElement, updateAssembly, setSelectedObject, setPair, setHover, showAttachments, setView,
+    setFramingAspect, orbit,
+    screenOffset, viewRotation: () => camera.quaternion.clone(), pan, changeZoom, pickBody, pickLine, updateTheme,
+  };
+}
