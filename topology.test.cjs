@@ -319,7 +319,7 @@ test('random tangles keep to the moves of their difficulty level', () => {
         }
         if (level === 2 && action.kind === 'pass') {
           const rows = [...action.entry, ...action.exit].map(row);
-          assert.ok(!action.mode, 'Experienced passes go through two gaps');
+          assert.ok(!action.mode, 'Living Legend passes go through two gaps');
           assert.deepEqual(new Set(rows.slice(0, 2)).size, 1);
           assert.deepEqual(new Set(rows.slice(2)).size, 1);
           assert.notEqual(rows[0], rows[2], 'entry and exit are in the front and rear rows');
