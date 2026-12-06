@@ -91,12 +91,18 @@
     };
   }
 
-  function shareLink(steps) {
+  function shareLink(steps, level) {
     const url = new URL(window.location.href);
     url.search = '';
     url.hash = '';
     url.searchParams.set('random', steps);
+    url.searchParams.set('level', level);
     return url.toString();
+  }
+
+  function readLevel(value) {
+    const level = Number.parseInt(value, 10);
+    return [1, 2, 3].includes(level) ? level : 1;
   }
 
   let sharedMessage = '';
@@ -104,10 +110,11 @@
   if (query.has('random')) {
     const steps = Math.min(20, Math.max(1, Number.parseInt(query.get('random'), 10) || 5));
     const seed = Number.parseInt(query.get('seed'), 10);
+    const level = readLevel(query.get('level'));
     state = model.initialState(true);
-    const made = model.randomTangle(state, steps, Number.isFinite(seed) ? seededRandom(seed) : Math.random);
+    const made = model.randomTangle(state, steps, Number.isFinite(seed) ? seededRandom(seed) : Math.random, level);
     dirty = true;
-    sharedMessage = 'Opened a random tangle of ' + made + (made === 1 ? ' move' : ' moves') + '. Untangle it!';
+    sharedMessage = 'Opened a random tangle of ' + made + (made === 1 ? ' move' : ' moves') + ', level ' + model.levels[level] + '. Untangle it!';
     window.history.replaceState(null, '', window.location.pathname);
   }
 
@@ -258,7 +265,8 @@
       });
       const summary = document.createElement('summary');
       const left = members.filter(member => member.active).length;
-      summary.textContent = 'Random tangle, ' + members.length + (members.length === 1 ? ' move' : ' moves') +
+      const levelName = model.levels[state.randomLevel] ? ' · ' + model.levels[state.randomLevel] : '';
+      summary.textContent = 'Random tangle' + levelName + ', ' + members.length + (members.length === 1 ? ' move' : ' moves') +
         (left === members.length ? '' : ' · ' + left + ' left');
       const list = document.createElement('ol');
       list.className = 'ops-list';
@@ -532,12 +540,17 @@
   }
 
   let randomSteps = 5;
+  const levelInputs = [...document.querySelectorAll('input[name="level"]')];
+  function chosenLevel() {
+    return readLevel(levelInputs.find(input => input.checked)?.value);
+  }
+  levelInputs.forEach(input => input.addEventListener('change', () => setRandomSteps(randomSteps)));
   function setRandomSteps(value) {
     randomSteps = Math.min(20, Math.max(1, value));
     stepsValue.value = randomSteps;
     byId('steps-minus').disabled = randomSteps <= 1;
     byId('steps-plus').disabled = randomSteps >= 20;
-    byId('share-link').value = shareLink(randomSteps);
+    byId('share-link').value = shareLink(randomSteps, chosenLevel());
   }
   byId('copy-link').addEventListener('click', async () => {
     const field = byId('share-link');
@@ -565,8 +578,9 @@
     gesture = null;
     preview = null;
     recordEdit();
-    const made = model.randomTangle(state, randomSteps);
-    finishedMessage = 'Made a random tangle of ' + made + (made === 1 ? ' move' : ' moves') + '. Untangle it!';
+    const level = chosenLevel();
+    const made = model.randomTangle(state, randomSteps, Math.random, level);
+    finishedMessage = 'Made a random tangle of ' + made + (made === 1 ? ' move' : ' moves') + ', level ' + model.levels[level] + '. Untangle it!';
     refresh();
     save();
   });

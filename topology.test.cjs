@@ -301,6 +301,37 @@ test('a random tangle makes the chosen number of valid moves and keeps them as a
   }
 });
 
+test('random tangles keep to the moves of their difficulty level', () => {
+  let seed = 23;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const row = id => id.slice(2).replace(/\d+$/, '');
+  for (const level of [1, 2, 3]) {
+    for (let run = 0; run < 6; run++) {
+      const state = model.initialState(true);
+      const steps = 3 + run;
+      assert.equal(model.randomTangle(state, steps, random, level), steps, 'level ' + level + ' makes every requested move');
+      const actions = state.log.map(entry => entry.action);
+      for (const action of actions) {
+        assert.ok(['canopy', 'rig'].includes(action.body));
+        if (level === 1) {
+          assert.ok((action.kind === 'twist' && Math.abs(action.halfTurns) === 2) || (action.kind === 'flip' && action.axis === 'x'),
+            'AFF uses only symmetric flips and full twists');
+        }
+        if (level === 2 && action.kind === 'pass') {
+          const rows = [...action.entry, ...action.exit].map(row);
+          assert.ok(!action.mode, 'Experienced passes go through two gaps');
+          assert.deepEqual(new Set(rows.slice(0, 2)).size, 1);
+          assert.deepEqual(new Set(rows.slice(2)).size, 1);
+          assert.notEqual(rows[0], rows[2], 'entry and exit are in the front and rear rows');
+          assert.deepEqual(action.entry.map(id => id.replace(/[A-Z]+(?=\d)/, '')), action.exit.map(id => id.replace(/[A-Z]+(?=\d)/, '')), 'the exit mirrors the entry');
+        }
+        if (level === 2) assert.ok(action.kind !== 'flip' || action.axis === 'x');
+      }
+      assertOracle(state, 'level ' + level + ' run ' + run);
+    }
+  }
+});
+
 test('each recorded step can be shown again with its lines, body and direction', () => {
   const state = model.initialState(true);
   model.addFlip(state, 'risers', 'x', 1);

@@ -314,6 +314,11 @@ select {
 }
 .dialog::backdrop { background: #0008; }
 .dialog .support-text { margin: 0 0 14px; }
+.levels { border: 0; margin: 0 0 14px; padding: 0; display: grid; gap: 6px; }
+.levels legend { padding: 0; margin-bottom: 6px; font-size: 12px; font-weight: 640; }
+.levels label { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: start; font-size: 12px; color: var(--muted); line-height: 1.4; cursor: pointer; }
+.levels b { color: var(--ink); font-weight: 680; }
+.levels input { margin: 2px 0 0; accent-color: var(--axis-x); }
 .stepper { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; font-size: 13px; color: var(--muted); }
 .stepper .button { width: 34px; height: 34px; padding: 0; font-size: 18px; }
 .stepper output { min-width: 34px; text-align: center; font-size: 20px; font-weight: 700; color: var(--ink); }

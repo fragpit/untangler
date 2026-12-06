@@ -1147,8 +1147,39 @@
       return name + ' through ' + from.join('|') + ' → ' + to.join('|') + (Math.abs(op.turns) > 1 ? ' ×' + Math.abs(op.turns) : '');
     }
 
-    function randomRequest(state, random) {
+    const LEVELS = {
+      1: 'AFF',
+      2: 'Experienced (200 jumps)',
+      3: 'Nightmare',
+    };
+
+    function mirroredPairs(zone) {
+      const front = zone === 'lower' ? 'AB' : 'A';
+      const rear = zone === 'lower' ? 'CD' : 'D';
+      const pairs = [[['L-' + front + '1', 'R-' + front + '1'], ['L-' + rear + '1', 'R-' + rear + '1']]];
+      for (const side of ['L-', 'R-']) {
+        for (let i = 1; i < 4; i++) {
+          pairs.push([[side + front + i, side + front + (i + 1)], [side + rear + i, side + rear + (i + 1)]]);
+        }
+      }
+      return pairs;
+    }
+
+    function randomRequest(state, random, level = 3) {
       const pick = list => list[Math.floor(random() * list.length)];
+      if (level < 3) {
+        const object = pick(['canopy', 'risers']);
+        if (level === 2 && random() < 0.5) {
+          const zone = pick(['lower', 'upper']);
+          const [front, rear] = pick(mirroredPairs(zone));
+          const range = lineRange(zone);
+          const t = range.min + random() * (range.max - range.min);
+          const [entry, exit] = random() < 0.5 ? [front, rear] : [rear, front];
+          return { kind: 'pass', request: { object, entry, exit, t } };
+        }
+        if (random() < 0.5) return { kind: 'twist', object, halfTurns: pick([-2, 2]) };
+        return { kind: 'flip', object, axis: 'x', turns: pick([-1, 1]) };
+      }
       const object = pick(state.connected ? ['canopy', 'risers'] : ['canopy', 'risers', 'left', 'right']);
       const kind = random();
       if (kind < 0.25) return { kind: 'twist', object, halfTurns: pick([-2, -1, 1, 2]) };
@@ -1166,23 +1197,30 @@
     }
 
     /**
-     * Replaces the journal with a random tangle of the given number of valid moves. A move
-     * that would cancel or merge with an earlier one is drawn again, so every move adds a
-     * knot. The moves stay in the action history, marked as one group.
+     * Replaces the journal with a random tangle of the given number of valid moves for a
+     * difficulty level (1 AFF, 2 Experienced, 3 Nightmare). A move that would undo turns
+     * instead of adding them is drawn again. The moves stay in the history as one group.
      */
-    function randomTangle(state, steps, random = Math.random) {
+    function complexity(state) {
+      let total = 0;
+      for (const value of factorTotals(state, null).values()) total += Math.abs(value);
+      return total;
+    }
+
+    function randomTangle(state, steps, random = Math.random, level = 3) {
       state.ops = [];
       state.log = [];
       state.seq = 0;
       let made = 0;
       for (let attempt = 0; made < steps && attempt < steps * 60; attempt++) {
-        const move = randomRequest(state, random);
+        const move = randomRequest(state, random, level);
         if (move.kind === 'pass' && validatePass(state, move.request)) continue;
         const before = structuredClone({ ops: state.ops, log: state.log, seq: state.seq });
-        const result = move.kind === 'twist' ? addTwist(state, move.object, move.halfTurns)
-          : move.kind === 'flip' ? addFlip(state, move.object, move.axis, move.turns)
-            : addPass(state, move.request);
-        if (result.op) {
+        const tangled = complexity(state);
+        if (move.kind === 'twist') addTwist(state, move.object, move.halfTurns);
+        else if (move.kind === 'flip') addFlip(state, move.object, move.axis, move.turns);
+        else addPass(state, move.request);
+        if (complexity(state) > tangled) {
           made++;
           continue;
         }
@@ -1190,6 +1228,7 @@
       }
       const ops = prepare(state);
       const group = 'random';
+      state.randomLevel = level;
       for (const entry of state.log) {
         const own = ops.filter((op, i) => state.ops[i].seq === entry.n).flatMap(signature);
         entry.active = true;
@@ -1222,7 +1261,7 @@
       config, stems, leaves, groups: config.groups, zones: ZONES, forkT: T_FORK,
       canopyPoint, initialState, motionBody, zoneOf, strand, lineRange, twistPreview,
       addTwist, addFlip, addPass, validatePass, passCut, evaluate, sectionAt, windings, measure, describe, validState,
-      simplify, tidy, randomTangle, actionGuide,
+      simplify, tidy, randomTangle, actionGuide, levels: LEVELS,
     };
   }
 
