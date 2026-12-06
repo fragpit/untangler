@@ -8,6 +8,9 @@
   const viewButtons = [...document.querySelectorAll('[data-view]')];
   const opButtons = [...document.querySelectorAll('[data-op]')];
   const selects = [...document.querySelectorAll('[data-slot]')];
+  const splitSelect = document.getElementById('split-add');
+  const reverseBox = document.getElementById('reverse');
+  const passModeButtons = [...document.querySelectorAll('[data-pass-mode]')];
   const connected = byId('connected');
   const location = byId('location');
   const passButton = byId('pass');
@@ -21,6 +24,7 @@
     direct: 'Drag an object sideways to twist, up or down to flip · Shift-drag to roll · Drag empty space to orbit · Right-drag to pan',
     move: 'Drag the canopy or the rig to move it · Shift to move in depth',
     lines: 'Click lines for the entry gap, then the exit gap · Drag to orbit',
+    split: 'Click the lines that stay on one side of the pass · Drag to orbit',
   };
   const dragTurnRate = 0.022;
   const bodyNames = { canopy: 'canopy', rig: 'rig', left: 'left riser', right: 'right riser' };
@@ -60,7 +64,7 @@
     const saved = JSON.parse(localStorage.getItem(storageKey));
     if (model.validState(saved)) {
       state = saved;
-      model.simplify(state);
+      model.tidy(state);
       restored = true;
     }
   } catch {}
@@ -92,7 +96,7 @@
   }
 
   function appendOptions(label, color, lines) {
-    for (const select of selects) {
+    for (const select of [...selects, splitSelect]) {
       const optgroup = document.createElement('optgroup');
       optgroup.label = label;
       optgroup.dataset.color = 'var(' + color + ')';
@@ -109,7 +113,10 @@
     appendLegend(group.label, group.color);
     appendOptions('Upper ' + group.label, group.color, model.leaves.filter(leaf => leaf.group === key));
   }
-  for (const select of selects) select.prepend(new Option('Select a line', ''));
+  for (const select of [...selects, splitSelect]) select.prepend(new Option('Select a line', ''));
+  splitSelect.value = '';
+  let passMode = 'gaps';
+  let splitLines = [];
 
   function body() {
     return model.motionBody(state, object);
@@ -125,13 +132,14 @@
   }
 
   function gapZone() {
-    const first = gaps.find(Boolean);
+    const first = passMode === 'split' ? splitLines[0] : gaps.find(Boolean);
     return first ? model.zoneOf(first) : 'upper';
   }
 
   function passRequest() {
     const range = model.lineRange(gapZone());
     const t = range.min + Number(location.value) / 100 * (range.max - range.min);
+    if (passMode === 'split') return { object, mode: 'split', lines: [...splitLines], reverse: reverseBox.checked, t };
     return { object, entry: gaps.slice(0, 2), exit: gaps.slice(2), t };
   }
 
@@ -142,39 +150,30 @@
 
   function renderOpsList() {
     opsList.replaceChildren();
-    if (!state.ops.length) {
+    const log = state.log ?? [];
+    if (!log.length) {
       const empty = document.createElement('li');
       empty.className = 'empty';
       empty.textContent = 'No operations. The lines are untangled.';
       opsList.append(empty);
       return;
     }
-    state.ops.forEach((op, index) => {
+    for (const entry of log) {
       const item = document.createElement('li');
+      item.classList.toggle('cancelled', !entry.active);
+      const number = document.createElement('span');
+      number.className = 'op-number';
+      number.textContent = '#' + entry.n;
       const label = document.createElement('span');
-      label.textContent = model.describe(op);
-      const remove = document.createElement('button');
-      remove.type = 'button';
-      remove.textContent = '×';
-      remove.disabled = animating;
-      remove.setAttribute('aria-label', 'Remove operation ' + (index + 1));
-      remove.title = 'Remove this operation';
-      remove.addEventListener('click', () => {
-        if (animating) return;
-        recordEdit();
-        state.ops.splice(index, 1);
-        model.simplify(state);
-        finishedMessage = 'Operation removed.';
-        refresh();
-        save();
-      });
-      item.append(label, remove);
+      label.textContent = entry.text;
+      item.append(number, label);
+      if (!entry.active) item.title = 'Undone by a later operation';
       opsList.append(item);
-    });
+    }
   }
 
   function updateControls() {
-    for (const control of [...selects, location, swapButton, clearButton, connected, ...opButtons]) control.disabled = animating;
+    for (const control of [...selects, location, swapButton, clearButton, connected, ...opButtons, splitSelect, reverseBox, ...passModeButtons]) control.disabled = animating;
     for (const button of modeButtons) button.disabled = animating && button.dataset.modeButton !== 'direct';
     connected.checked = state.connected;
     for (const button of objectButtons) {
@@ -186,7 +185,7 @@
     }
     scene.setSelectedObject(sceneObject());
     const request = passRequest();
-    const complete = gaps.every(Boolean);
+    const complete = passMode === 'split' ? splitLines.length > 0 : gaps.every(Boolean);
     const error = complete ? model.validatePass(state, request) : null;
     passButton.disabled = animating || !complete || Boolean(error);
     const name = body() === 'rig' && !state.connected ? 'both risers' : bodyNames[body()];
@@ -194,13 +193,17 @@
     scene.setCut(complete && !error && !animating ? model.passCut(state, request) : null);
     if (!animating) {
       let message = 'Choose the entry and exit gaps.';
-      if (complete) message = error || 'Entry ' + request.entry.join('|') + ', exit ' + request.exit.join('|') + '. The arrow in the scene shows the path from the entry to the exit.';
+      if (passMode === 'split') {
+        message = complete
+          ? error || request.lines.join(', ') + (request.lines.length === 1 ? ' stays' : ' stay') + ' on one side, every other line on the other. The arrow shows where and which way the body passes.'
+          : 'Choose the lines that stay on one side.';
+      } else if (complete) message = error || 'Entry ' + request.entry.join('|') + ', exit ' + request.exit.join('|') + '. The arrow in the scene shows the path from the entry to the exit.';
       else if (gaps.some(Boolean)) message = 'Choose ' + gaps.filter(id => !id).length + ' more line(s).';
       byId('pass-message').textContent = finishedMessage || message;
     }
     const count = state.ops.length;
     byId('pass-count').textContent = count
-      ? 'Tangled · ' + count + (count === 1 ? ' operation left' : ' operations left')
+      ? 'Tangled · ' + count + (count === 1 ? ' twist left' : ' twists left')
       : 'Untangled';
     renderOpsList();
     updateHistory();
@@ -230,7 +233,7 @@
     mode = next;
     viewport.dataset.mode = mode;
     modeButtons.forEach(button => button.setAttribute('aria-pressed', button.dataset.modeButton === mode));
-    byId('scene-hint').textContent = hint[mode];
+    byId('scene-hint').textContent = mode === 'lines' && passMode === 'split' ? hint.split : hint[mode];
     tip.hidden = true;
     scene.setHover(null);
     scene.showAttachments(mode === 'lines');
@@ -241,7 +244,61 @@
     for (const button of viewButtons) button.setAttribute('aria-pressed', button.dataset.view === view);
   }
 
+  function renderSplitLines() {
+    const list = byId('split-lines');
+    list.replaceChildren();
+    if (!splitLines.length) {
+      const empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = 'No lines yet';
+      list.append(empty);
+    }
+    for (const id of splitLines) {
+      const item = document.createElement('li');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.setAttribute('aria-label', 'Remove ' + id);
+      remove.addEventListener('click', () => toggleSplitLine(id));
+      item.append(id, remove);
+      list.append(item);
+    }
+  }
+
+  function toggleSplitLine(id) {
+    if (!id) return;
+    const zoneBefore = gapZone();
+    const stemOf = line => model.strand(line)?.stem;
+    if (splitLines.includes(id)) splitLines = splitLines.filter(line => line !== id);
+    else {
+      const related = splitLines.findIndex(other => stemOf(id) === other || stemOf(other) === id);
+      if (related >= 0) splitLines[related] = id;
+      else splitLines.push(id);
+    }
+    if (gapZone() !== zoneBefore) location.value = 50;
+    finishedMessage = '';
+    syncGaps();
+    updateControls();
+  }
+
+  function choosePassMode(next) {
+    passMode = next;
+    passModeButtons.forEach(button => button.setAttribute('aria-pressed', button.dataset.passMode === passMode));
+    byId('gap-fields').hidden = passMode !== 'gaps';
+    byId('split-fields').hidden = passMode !== 'split';
+    swapButton.hidden = passMode !== 'gaps';
+    if (mode === 'lines') byId('scene-hint').textContent = passMode === 'split' ? hint.split : hint.lines;
+    finishedMessage = '';
+    syncGaps();
+    updateControls();
+  }
+
   function syncGaps() {
+    if (passMode === 'split') {
+      renderSplitLines();
+      scene.setSelection({ entry: splitLines, exit: [] });
+      return;
+    }
     selects.forEach((select, slot) => {
       select.value = gaps[slot];
       for (const option of select.options) option.disabled = Boolean(option.value && gaps.includes(option.value) && gaps[slot] !== option.value);
@@ -274,6 +331,12 @@
   viewButtons.forEach(button => button.addEventListener('click', () => chooseView(button.dataset.view)));
   selects.forEach((select, index) => select.addEventListener('change', () => setGap(index, select.value)));
   location.addEventListener('input', updateControls);
+  reverseBox.addEventListener('change', updateControls);
+  passModeButtons.forEach(button => button.addEventListener('click', () => choosePassMode(button.dataset.passMode)));
+  splitSelect.addEventListener('change', () => {
+    toggleSplitLine(splitSelect.value);
+    splitSelect.value = '';
+  });
   swapButton.addEventListener('click', () => {
     gaps = [...gaps.slice(2), ...gaps.slice(0, 2)];
     finishedMessage = '';
@@ -282,6 +345,7 @@
   });
   clearButton.addEventListener('click', () => {
     gaps = ['', '', '', ''];
+    splitLines = [];
     nextPick = 0;
     finishedMessage = '';
     syncGaps();
@@ -362,6 +426,7 @@
     dirty = false;
     object = 'canopy';
     gaps = ['', '', '', ''];
+    splitLines = [];
     nextPick = 0;
     syncGaps();
     chooseView('iso');
@@ -457,7 +522,10 @@
     }
     recordEdit();
     const result = model.addPass(state, request);
-    grow(result.op, outcome(result, 'Passed the ' + bodyNames[body()] + ' through ' + request.entry.join('|') + ' and out through ' + request.exit.join('|') + '.'));
+    const done = request.mode === 'split'
+      ? 'Passed the ' + bodyNames[body()] + ' between ' + request.lines.join(', ') + ' and the rest' + (request.reverse ? ' in reverse.' : '.')
+      : 'Passed the ' + bodyNames[body()] + ' through ' + request.entry.join('|') + ' and out through ' + request.exit.join('|') + '.';
+    grow(result.op, outcome(result, done));
   });
 
   function tiltObjects() {
@@ -584,7 +652,8 @@
     if (!gesture || event.pointerId !== gesture.id) return;
     if (gesture.selecting && gesture.distance < 3 && !animating) {
       const id = scene.pickLine(event);
-      if (id) {
+      if (id && passMode === 'split') toggleSplitLine(id);
+      else if (id) {
         const index = gaps.indexOf(id);
         const stemOf = line => model.strand(line)?.stem;
         const related = gaps.findIndex(other => other && (stemOf(id) === other || stemOf(other) === id));

@@ -135,12 +135,24 @@
 
         <section class="inspector-section pass-section">
           <h2>Pass through lines</h2>
-          <p class="support-text">Pick two lines for the entry gap and two for the exit gap, all lower or all upper. Click lines in Select lines mode or use the lists.</p>
-          <div class="pair">
-            <label><span><i class="entry-dot" aria-hidden="true"></i>Entry 1</span><select data-slot="0"></select></label>
-            <label><span><i class="entry-dot" aria-hidden="true"></i>Entry 2</span><select data-slot="1"></select></label>
-            <label><span><i class="exit-dot" aria-hidden="true"></i>Exit 1</span><select data-slot="2"></select></label>
-            <label><span><i class="exit-dot" aria-hidden="true"></i>Exit 2</span><select data-slot="3"></select></label>
+          <div class="pass-mode" role="group" aria-label="How to choose the pass">
+            <button type="button" data-pass-mode="gaps" aria-pressed="true">Through two gaps</button>
+            <button type="button" data-pass-mode="split" aria-pressed="false">Lines vs the rest</button>
+          </div>
+          <div id="gap-fields">
+            <p class="support-text">Pick two lines for the entry gap and two for the exit gap, all lower or all upper. Click lines in Select lines mode or use the lists.</p>
+            <div class="pair">
+              <label><span><i class="entry-dot" aria-hidden="true"></i>Entry 1</span><select data-slot="0"></select></label>
+              <label><span><i class="entry-dot" aria-hidden="true"></i>Entry 2</span><select data-slot="1"></select></label>
+              <label><span><i class="exit-dot" aria-hidden="true"></i>Exit 1</span><select data-slot="2"></select></label>
+              <label><span><i class="exit-dot" aria-hidden="true"></i>Exit 2</span><select data-slot="3"></select></label>
+            </div>
+          </div>
+          <div id="split-fields" hidden>
+            <p class="support-text">Pick the lines that stay on one side of the passing body, all lower or all upper. Every other line stays on the other side.</p>
+            <ul class="split-lines" id="split-lines" aria-label="Lines on one side"></ul>
+            <label class="split-add"><span>Add a line</span><select id="split-add"></select></label>
+            <label class="direction-label"><input type="checkbox" id="reverse"> Reverse direction</label>
           </div>
           <label class="location-label" for="location">Lower <input type="range" id="location" min="0" max="100" value="50" aria-label="Pass height"> Higher</label>
           <div class="pass-actions">
@@ -155,7 +167,7 @@
 
         <section class="inspector-section">
           <h2>Operations</h2>
-          <p class="support-text">What is left after cancelling moves that undo each other, listed from the risers up to the canopy. The lines are drawn from this list.</p>
+          <p class="support-text">Every move in the order you made it. A move undone by a later one is crossed out. Use Undo to take back the last move.</p>
           <ol class="ops-list" id="ops-list"></ol>
         </section>
       </aside>

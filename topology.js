@@ -299,7 +299,72 @@
       transform(cfg, list, center, angle, (1 - (1 - tight) * pinch) * (1 - (1 - safe) * Math.sin(angle) ** 2));
     }
 
+    function hull(points) {
+      const sorted = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+      if (sorted.length < 3) return sorted;
+      const turn = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+      const half = list => {
+        const out = [];
+        for (const p of list) {
+          while (out.length >= 2 && turn(out[out.length - 2], out[out.length - 1], p) <= 0) out.pop();
+          out.push(p);
+        }
+        out.pop();
+        return out;
+      };
+      return [...half(sorted), ...half([...sorted].reverse())];
+    }
+
+    /** Finds a straight cut with the first group of points on its left, or null if none exists. */
+    function separatingLine(cfg, plus, minus) {
+      const a = plus.map(i => cfg[i]);
+      const b = minus.map(i => cfg[i]);
+      const normals = [];
+      for (const points of [a, b]) {
+        const h = hull(points);
+        for (let k = 0; k < h.length; k++) {
+          const p = h[k];
+          const q = h[(k + 1) % h.length];
+          normals.push([-(q[1] - p[1]), q[0] - p[0]]);
+        }
+      }
+      const ca = centroid(cfg, plus);
+      const cb = centroid(cfg, minus);
+      normals.push([ca[0] - cb[0], ca[1] - cb[1]]);
+      let best = null;
+      for (const raw of normals) {
+        const length = Math.hypot(raw[0], raw[1]);
+        if (length < 1e-12) continue;
+        for (const sign of [1, -1]) {
+          const n = [sign * raw[0] / length, sign * raw[1] / length];
+          const minA = Math.min(...a.map(p => p[0] * n[0] + p[1] * n[1]));
+          const maxB = Math.max(...b.map(p => p[0] * n[0] + p[1] * n[1]));
+          const gap = minA - maxB;
+          if (!best || gap > best.gap) best = { n, gap, middle: (minA + maxB) / 2 };
+        }
+      }
+      if (!best || best.gap <= 1e-9) return null;
+      const shift = ca[0] * best.n[0] + ca[1] * best.n[1] - best.middle;
+      return { point: [ca[0] - best.n[0] * shift, ca[1] - best.n[1] * shift], dir: [best.n[1], -best.n[0]] };
+    }
+
+    function splitMembers(op) {
+      const index = indexOf[op.zone];
+      const chosen = new Set(op.lines.map(id => index.get(id)));
+      const body = members(op.body, op.zone);
+      return { plus: body.filter(i => chosen.has(i)), minus: body.filter(i => !chosen.has(i)) };
+    }
+
     function cutLine(op, cfg, zone) {
+      if (op.mode === 'split') {
+        const { plus, minus } = splitMembers(op);
+        const line = separatingLine(cfg, plus, minus);
+        if (line) return line;
+        const ca = centroid(cfg, plus);
+        const cb = centroid(cfg, minus);
+        const point = [(ca[0] + cb[0]) / 2, (ca[1] + cb[1]) / 2];
+        return { point, dir: [ca[1] - cb[1], -(ca[0] - cb[0])] };
+      }
       if (op.kind === 'flip') {
         const point = bboxCenter(cfg, members(op.body, zone));
         const side = op.body === 'canopy' ? -1 : 1;
@@ -316,6 +381,10 @@
     }
 
     function clustersFor(op, cfg) {
+      if (op.mode === 'split') {
+        const { plus, minus } = splitMembers(op);
+        return [{ members: plus, sign: 1 }, { members: minus, sign: -1 }];
+      }
       const { point, dir } = cutLine(op, cfg, op.zone);
       const plus = [];
       const minus = [];
@@ -472,16 +541,14 @@
       }
       result.poses = bodyPoses(state, ops, result.raw.lower[0]);
       result.marks = [];
-      let number = 0;
       for (const op of ops) {
         if (op.preview) continue;
-        number++;
         const cfg = inputConfig(ops, op.zone, op.center);
         const list = op.kind === 'block' ? op.clusters[0].members : members(op.body, op.zone);
         const minX = Math.min(...list.map(i => cfg[i][0]));
         const s = shear(state, op.center);
-        const count = op.kind === 'twist' ? null : Math.abs(op.turns);
-        const label = op.kind === 'twist' ? number + ' · ' + Math.abs(op.halfTurns) * 180 + '°' : count > 1 ? number + ' ×' + count : String(number);
+        const degrees = op.kind === 'twist' ? Math.abs(op.halfTurns) * 180 : Math.abs(op.turns) * 360;
+        const label = degrees + '°';
         result.marks.push({ label, position: [minX - 0.35 + s[0], s[1], bboxCenter(cfg, list)[1] + s[2]] });
       }
       return result;
@@ -609,6 +676,11 @@
       return a.length === b.length && a.every((factor, i) => factor.key === b[i].key);
     }
 
+    function renumber(state, from, to) {
+      if (from === undefined || from === to) return;
+      for (const op of state.ops) if (op.seq === from) op.seq = to;
+    }
+
     function countKey(op) {
       return op.kind === 'twist' ? 'halfTurns' : 'turns';
     }
@@ -660,10 +732,10 @@
           const unit = best.match.value / target[key];
           const count = total / unit;
           if (!Number.isInteger(count)) continue;
-          targetOps = count === 0 ? [] : [{ ...target, [key]: count }];
+          targetOps = count === 0 ? [] : [{ ...target, [key]: count, seq: source.seq }];
         } else {
           if (sigs[best.y].some(other => other.half) || total % 2 !== 0) continue;
-          targetOps = splitInto(target, sigs[best.y], factor.key, total);
+          targetOps = splitInto(target, sigs[best.y], factor.key, total).map(op => ({ ...op, seq: source.seq }));
         }
         if (sigs[x].some(other => other.half)) continue;
         const sourceOps = splitInto(source, sigs[x], factor.key, 0);
@@ -674,6 +746,7 @@
           else next.push(op);
         });
         state.ops = next;
+        renumber(state, target.seq, source.seq);
         return true;
       }
       return false;
@@ -711,6 +784,7 @@
             const kept = state.ops[best.y];
             const key = countKey(kept);
             kept[key] += best.count;
+            renumber(state, kept.seq, state.ops[x].seq);
             state.ops.splice(x, 1);
             if (kept[key] === 0) state.ops.splice(state.ops.indexOf(kept), 1);
             acted = true;
@@ -748,10 +822,41 @@
       return index;
     }
 
+    function nextSeq(state) {
+      const used = [...state.ops, ...(state.log ?? [])].reduce((max, item) => Math.max(max, item.seq ?? item.n ?? 0), 0);
+      state.seq = Math.max(state.seq ?? 0, used) + 1;
+      return state.seq;
+    }
+
     function stamp(state, op) {
-      state.seq = (state.seq ?? state.ops.reduce((max, item) => Math.max(max, item.seq ?? 0), 0)) + 1;
-      op.seq = state.seq;
+      op.seq = nextSeq(state);
+      state.log ??= [];
+      state.log.push({ n: op.seq, text: describe(op), active: true });
       return op;
+    }
+
+    /**
+     * Makes sure every operation in the journal has an entry in the action history.
+     * Entries keep the text of the action as it was made.
+     */
+    function syncLog(state) {
+      state.log ??= [];
+      for (const op of state.ops) if (!op.seq) op.seq = nextSeq(state);
+      const known = new Set(state.log.map(entry => entry.n));
+      for (const op of state.ops) {
+        if (known.has(op.seq)) continue;
+        state.log.push({ n: op.seq, text: describe(op), active: true });
+        known.add(op.seq);
+      }
+      for (const entry of state.log) entry.active ??= true;
+      state.log.sort((a, b) => a.n - b.n);
+    }
+
+    /** Simplifies the journal and updates the action history. */
+    function tidy(state) {
+      const changed = simplify(state);
+      syncLog(state);
+      return changed;
     }
 
     function endOp(state, op) {
@@ -761,8 +866,47 @@
       return settle(state, op);
     }
 
+    function factorTotals(state, skip) {
+      const ops = prepare(state);
+      const totals = new Map();
+      ops.forEach((item, i) => {
+        if (state.ops[i] === skip) return;
+        for (const factor of signature(item)) totals.set(factor.key, (totals.get(factor.key) ?? 0) + factor.value);
+      });
+      return totals;
+    }
+
+    /**
+     * Records how much of earlier actions the new action undid: their unmatched turns shrink,
+     * newest first, and an action whose turns are all undone is crossed out in the history.
+     */
+    function recordUndo(state, op) {
+      const ops = prepare(state);
+      const index = state.ops.indexOf(op);
+      const own = index >= 0 ? signature(ops[index]) : [];
+      const entry = state.log.find(item => item.n === op.seq);
+      if (entry) entry.remaining = Object.fromEntries(own.map(factor => [factor.key, factor.value]));
+      const before = factorTotals(state, op);
+      for (const factor of own) {
+        const previous = before.get(factor.key) ?? 0;
+        if (!previous || Math.sign(previous) === Math.sign(factor.value)) continue;
+        let amount = Math.min(Math.abs(previous), Math.abs(factor.value));
+        for (let i = state.log.length - 1; i >= 0 && amount > 0; i--) {
+          const earlier = state.log[i];
+          if (earlier.n === op.seq || !earlier.active || !earlier.remaining) continue;
+          const left = earlier.remaining[factor.key];
+          if (!left || Math.sign(left) !== Math.sign(previous)) continue;
+          const take = Math.min(amount, Math.abs(left));
+          earlier.remaining[factor.key] = left - Math.sign(left) * take;
+          amount -= take;
+          if (Object.values(earlier.remaining).every(value => value === 0)) earlier.active = false;
+        }
+      }
+    }
+
     function settle(state, op) {
-      simplify(state);
+      recordUndo(state, op);
+      tidy(state);
       return state.ops.includes(op) ? { op } : { op: null, simplified: true };
     }
 
@@ -799,7 +943,44 @@
     }
 
     /** Checks a pass request and returns an English error message or null. */
+    function passOp(state, request) {
+      const body = motionBody(state, request.object);
+      if (request.mode === 'split') {
+        return { kind: 'pass', mode: 'split', body, lines: [...request.lines], zone: zoneOf(request.lines[0]), t: request.t, turns: request.reverse ? -1 : 1 };
+      }
+      return { kind: 'pass', body, entry: [...request.entry], exit: [...request.exit], zone: zoneOf(request.entry[0]), t: request.t, turns: 1 };
+    }
+
+    function drawable(state, op) {
+      const trial = { ...state, ops: [...state.ops] };
+      trial.ops.splice(insertIndex(trial.ops, op), 0, op);
+      const evaluation = evaluate(trial);
+      return Math.min(measure(evaluation, 'lower').closest, measure(evaluation, 'upper').closest) >= 1e-4;
+    }
+
+    function validateSplit(state, request) {
+      const body = motionBody(state, request.object);
+      const ids = request.lines ?? [];
+      if (!ids.length) return 'Choose the lines that stay on one side.';
+      const zones = new Set(ids.map(zoneOf));
+      if (zones.has(null)) return 'Unknown line.';
+      if (zones.size > 1) return 'Use only lower lines or only upper lines.';
+      if (!isWhole(body) && ids.some(id => strand(id).riser !== body)) return 'A single riser can only pass between its own lines.';
+      const zone = [...zones][0];
+      const range = lineRange(zone);
+      if (!(request.t >= range.min && request.t <= range.max)) return 'Choose a height inside the line zone.';
+      const op = passOp(state, request);
+      const { plus, minus } = splitMembers(op);
+      if (!minus.length) return 'Leave at least one line on the other side.';
+      if (!separatingLine(canonical(zone, REF[zone]), plus, minus)) {
+        return 'These lines cannot be split from the rest by one straight pass yet. Choose lines at the edge of the bundle.';
+      }
+      if (!drawable(state, op)) return 'This pass cannot be drawn safely in the current state yet.';
+      return null;
+    }
+
     function validatePass(state, request) {
+      if (request.mode === 'split') return validateSplit(state, request);
       const body = motionBody(state, request.object);
       const ids = [...request.entry, ...request.exit];
       if (ids.some(id => !id)) return 'Choose two lines for the entry gap and two for the exit gap.';
@@ -832,12 +1013,7 @@
       if (offLine.every(distance => distance < tolerance)) {
         return 'Entry and exit gaps lie on one line. Choose an exit gap on another side of the bundle.';
       }
-      const trial = { ...state, ops: [...state.ops] };
-      trial.ops.splice(insertIndex(trial.ops, op), 0, op);
-      const evaluation = evaluate(trial);
-      if (Math.min(measure(evaluation, 'lower').closest, measure(evaluation, 'upper').closest) < 1e-4) {
-        return 'This pass cannot be drawn safely in the current state yet.';
-      }
+      if (!drawable(state, op)) return 'This pass cannot be drawn safely in the current state yet.';
       return null;
     }
 
@@ -845,11 +1021,7 @@
     function addPass(state, request) {
       const error = validatePass(state, request);
       if (error) return { error };
-      const body = motionBody(state, request.object);
-      const op = {
-        kind: 'pass', body, entry: [...request.entry], exit: [...request.exit],
-        zone: zoneOf(request.entry[0]), t: request.t, turns: 1,
-      };
+      const op = passOp(state, request);
       stamp(state, op);
       state.ops.splice(insertIndex(state.ops, op), 0, op);
       return settle(state, op);
@@ -857,20 +1029,31 @@
 
     /** Returns the cut through the bundle that a pass request would use, in world coordinates. */
     function passCut(state, request) {
-      const zone = zoneOf(request.entry[0]);
-      if (!zone || [...request.entry, ...request.exit].some(id => zoneOf(id) !== zone)) return null;
-      const body = motionBody(state, request.object);
-      const op = { kind: 'pass', body, entry: request.entry, exit: request.exit, zone, t: request.t, turns: 1 };
+      const ids = request.mode === 'split' ? request.lines ?? [] : [...request.entry, ...request.exit];
+      const zone = zoneOf(ids[0]);
+      if (!zone || ids.some(id => zoneOf(id) !== zone)) return null;
+      const op = passOp(state, request);
       const trial = { ...state, ops: [...state.ops] };
-      trial.ops.splice(insertIndex(trial.ops, op), 0, op);
+      trial.ops.splice(insertIndex(trial.ops, op), 0, { ...op, probe: true });
       const ops = prepare(trial);
-      const placed = ops.find(item => item.kind === 'pass' && item.t === op.t && sameGap(item.entry, op.entry) && sameGap(item.exit, op.exit));
+      const placed = ops.find(item => item.probe);
       const cfg = inputConfig(ops, zone, placed.center);
       for (const item of ops) if (item.persist === 'above' && item.slab[0] < placed.center) applyTwist(item, cfg, zone, 1);
       const { point, dir } = cutLine(op, cfg, zone);
       const s = shear(state, placed.center);
-      const from = [point[0] - dir[0] * 0.35, point[1] - dir[1] * 0.35];
-      const to = [point[0] + dir[0] * 1.35, point[1] + dir[1] * 1.35];
+      let from;
+      let to;
+      if (op.mode === 'split') {
+        const length = Math.hypot(dir[0], dir[1]) || 1;
+        const unit = [dir[0] / length, dir[1] / length];
+        const along = members(op.body, zone).map(i => (cfg[i][0] - point[0]) * unit[0] + (cfg[i][1] - point[1]) * unit[1]);
+        const [low, high] = [Math.min(...along) - 0.3, Math.max(...along) + 0.3];
+        [from, to] = [low, high].map(k => [point[0] + unit[0] * k, point[1] + unit[1] * k]);
+        if (op.turns < 0) [from, to] = [to, from];
+      } else {
+        from = [point[0] - dir[0] * 0.35, point[1] - dir[1] * 0.35];
+        to = [point[0] + dir[0] * 1.35, point[1] + dir[1] * 1.35];
+      }
       return [from, to].map(p => [p[0] + s[0], s[1], p[1] + s[2]]);
     }
 
@@ -900,6 +1083,10 @@
         const text = undoer[0] + ' twist ' + Math.abs(op.turns) * 360 + '°';
         return undoer[1] ? text + ' (undo: ' + undoer[1] + ' ' + way + ')' : text + ' ' + way;
       }
+      if (op.mode === 'split') {
+        return name + ' between ' + op.lines.join(', ') + ' and the rest' + (op.turns < 0 ? ' (reverse)' : '') +
+          (Math.abs(op.turns) > 1 ? ' ×' + Math.abs(op.turns) : '');
+      }
       const [from, to] = op.turns > 0 ? [op.entry, op.exit] : [op.exit, op.entry];
       return name + ' through ' + from.join('|') + ' → ' + to.join('|') + (Math.abs(op.turns) > 1 ? ' ×' + Math.abs(op.turns) : '');
     }
@@ -907,6 +1094,9 @@
     /** Checks that a saved state uses only known lines and well formed operations. */
     function validState(saved) {
       if (!saved || saved.version !== 3 || typeof saved.connected !== 'boolean' || !Array.isArray(saved.ops)) return false;
+      if (saved.log !== undefined && !(Array.isArray(saved.log) && saved.log.every(entry =>
+        Number.isInteger(entry.n) && typeof entry.text === 'string' && typeof entry.active === 'boolean' &&
+        (entry.remaining === undefined || (typeof entry.remaining === 'object' && Object.values(entry.remaining).every(Number.isInteger)))))) return false;
       const bodies = ['canopy', 'rig', 'left', 'right'];
       const offsets = saved.offsets ?? {};
       if (!['canopy', 'rig'].every(key => Array.isArray(offsets[key]) && offsets[key].length === 3 && offsets[key].every(Number.isFinite))) return false;
@@ -915,15 +1105,16 @@
         (op.kind === 'flip' && ['x', 'z'].includes(op.axis) && Number.isInteger(op.turns) && op.turns !== 0) ||
         (op.kind === 'block' && Number.isInteger(op.turns) && op.turns !== 0 && Array.isArray(op.set) && op.set.length > 1 &&
           op.set.every(id => zoneOf(id) === 'upper')) ||
-        (op.kind === 'pass' && Number.isInteger(op.turns) && op.turns !== 0 && [...op.entry, ...op.exit].length === 4 &&
-          [...op.entry, ...op.exit].every(id => zoneOf(id) === op.zone))));
+        (op.kind === 'pass' && Number.isInteger(op.turns) && op.turns !== 0 && (op.mode === 'split'
+          ? Array.isArray(op.lines) && op.lines.length > 0 && op.lines.every(id => zoneOf(id) === op.zone)
+          : [...op.entry, ...op.exit].length === 4 && [...op.entry, ...op.exit].every(id => zoneOf(id) === op.zone)))));
     }
 
     return {
       config, stems, leaves, groups: config.groups, zones: ZONES, forkT: T_FORK,
       canopyPoint, initialState, motionBody, zoneOf, strand, lineRange, twistPreview,
       addTwist, addFlip, addPass, validatePass, passCut, evaluate, sectionAt, windings, measure, describe, validState,
-      simplify,
+      simplify, tidy,
     };
   }
 

@@ -75,10 +75,10 @@ test('geometry winds every pair exactly as the operations say, for random sequen
         const pool = (zone === 'lower' ? model.stems : model.leaves)
           .filter(line => body === 'canopy' || body === 'rig' || line.riser === body).map(line => line.id);
         const range = model.lineRange(zone);
-        const request = {
-          object, entry: [pick(pool), pick(pool)], exit: [pick(pool), pick(pool)],
-          t: range.min + random() * (range.max - range.min),
-        };
+        const t = range.min + random() * (range.max - range.min);
+        const request = random() < 0.35
+          ? { object, mode: 'split', lines: [...new Set([pick(pool), pick(pool), pick(pool)].slice(0, 1 + Math.floor(random() * 3)))], reverse: random() < 0.5, t }
+          : { object, entry: [pick(pool), pick(pool)], exit: [pick(pool), pick(pool)], t };
         model.addPass(state, request);
       }
     }
@@ -243,12 +243,51 @@ test('a rig flip is undone by turning each detached riser on its own', () => {
   assertOracle(wrongWay, 'riser turned the wrong way');
 });
 
-test('every operation gets a numbered mark next to its knot', () => {
+test('the history keeps every move and crosses out the ones later moves undid', () => {
+  const state = model.initialState(true);
+  model.addFlip(state, 'risers', 'x', 1);
+  state.connected = false;
+  model.addTwist(state, 'right', 2);
+  const active = () => state.log.map(entry => entry.n + (entry.active ? '' : 'x'));
+  assert.deepEqual(active(), ['1', '2'], 'a move in the same direction does not cross anything out');
+  assert.deepEqual(model.evaluate(state).marks.map(mark => mark.label).sort(), ['360°', '720°']);
+  model.addTwist(state, 'right', -2);
+  assert.deepEqual(active(), ['1', '2x', '3']);
+  assert.match(state.log[1].text, /^Right riser twist clockwise 360°$/, 'an entry keeps the move as it was made');
+  model.addTwist(state, 'right', -2);
+  assert.deepEqual(active(), ['1', '2x', '3', '4'], 'a half undone flip stays');
+  model.addTwist(state, 'left', 2);
+  assert.deepEqual(active(), ['1x', '2x', '3', '4', '5']);
+  assert.equal(state.ops.length, 0);
+  assert.ok(model.validState(JSON.parse(JSON.stringify(state))));
+});
+
+test('a body passed between chosen lines and the rest leaves the chosen lines outside the twist', () => {
+  const state = model.initialState(true);
+  const result = model.addPass(state, { object: 'risers', mode: 'split', lines: ['L-LBR'], t: 0.25 });
+  assert.ok(result.op, result.error);
+  const lower = model.windings(state).lower;
+  assert.ok(![...lower.keys()].some(key => key.includes('L-LBR')), 'the brake line is not wound around the others');
+  assert.equal(lower.size, 17 * 16 / 2, 'every other lower line pair is twisted');
+  assertOracle(state, 'brake line vs rest');
+  assert.ok(model.validState(JSON.parse(JSON.stringify(state))));
+  model.addPass(state, { object: 'canopy', mode: 'split', lines: ['L-LBR'], t: 0.3, reverse: true });
+  assert.equal(state.ops.length, 0, 'the same pass in reverse undoes it, whichever end moves');
+
+  const detached = model.initialState(false);
+  assert.ok(model.addPass(detached, { object: 'left', mode: 'split', lines: ['L-AB2', 'L-AB3', 'L-AB4'], t: 0.25 }).op);
+  assertOracle(detached, 'front lines vs rest');
+  assert.match(model.validatePass(detached, { object: 'left', mode: 'split', lines: ['R-AB1'], t: 0.25 }), /own lines/);
+  assert.match(model.validatePass(model.initialState(true), { object: 'canopy', mode: 'split', lines: ['L-A2', 'L-A3'], t: 0.7 }), /straight pass/);
+  assert.ok(model.passCut(model.initialState(true), { object: 'risers', mode: 'split', lines: ['L-LBR'], t: 0.25 }));
+});
+
+test('every knot is marked with the total angle of its twist', () => {
   const state = model.initialState(true);
   model.addFlip(state, 'risers', 'x', 2);
   model.addTwist(state, 'canopy', 1);
   const marks = model.evaluate(state).marks;
-  assert.deepEqual(marks.map(mark => mark.label), ['1 ×2', '2 · 180°']);
+  assert.deepEqual(marks.map(mark => mark.label), ['720°', '180°']);
   assert.ok(marks.every(mark => mark.position.every(Number.isFinite)));
 });
 
