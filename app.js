@@ -108,7 +108,7 @@
   let sharedMessage = '';
   const query = new URLSearchParams(window.location.search);
   if (query.has('random')) {
-    const steps = Math.min(20, Math.max(1, Number.parseInt(query.get('random'), 10) || 5));
+    const steps = Math.min(20, Math.max(1, Number.parseInt(query.get('random'), 10) || 2));
     const seed = Number.parseInt(query.get('seed'), 10);
     const level = readLevel(query.get('level'));
     state = model.initialState(true);
@@ -539,7 +539,7 @@
     save();
   }
 
-  let randomSteps = 5;
+  let randomSteps = 2;
   const levelInputs = [...document.querySelectorAll('input[name="level"]')];
   function chosenLevel() {
     return readLevel(levelInputs.find(input => input.checked)?.value);
