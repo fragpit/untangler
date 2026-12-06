@@ -182,10 +182,24 @@
     undoButton.disabled = animating || history.length === 0;
     redoButton.disabled = animating || future.length === 0;
     randomButton.disabled = animating;
-    resetButton.disabled = animating || !dirty;
+    const highlighted = focusedStep !== null || gaps.some(Boolean) || splitLines.length > 0;
+    resetButton.disabled = animating || !(dirty || highlighted);
   }
 
   const openGroups = new Set();
+  let focusedStep = null;
+
+  function focusStep(n) {
+    focusedStep = focusedStep === n ? null : n;
+    if (focusedStep === null) syncGaps();
+    updateControls();
+  }
+
+  function clearFocus() {
+    if (focusedStep === null) return;
+    focusedStep = null;
+    syncGaps();
+  }
 
   function historyRow(entry) {
     const item = document.createElement('li');
@@ -197,6 +211,20 @@
     label.textContent = entry.text;
     item.append(number, label);
     if (!entry.active) item.title = 'Undone by a later operation';
+    if (entry.action) {
+      item.classList.add('step');
+      item.classList.toggle('focused', focusedStep === entry.n);
+      item.tabIndex = 0;
+      item.setAttribute('role', 'button');
+      item.setAttribute('aria-pressed', focusedStep === entry.n);
+      item.title = (entry.active ? '' : 'Undone by a later operation. ') + 'Click to show this step in the scene';
+      item.addEventListener('click', () => focusStep(entry.n));
+      item.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        focusStep(entry.n);
+      });
+    }
     return item;
   }
 
@@ -252,14 +280,21 @@
       button.setAttribute('aria-pressed', key === object);
       if (key === 'risers') button.textContent = state.connected ? 'Rig' : 'Both risers';
     }
-    scene.setSelectedObject(sceneObject());
+    const focused = focusedStep === null ? null : (state.log ?? []).find(entry => entry.n === focusedStep && entry.action);
+    if (focusedStep !== null && !focused) focusedStep = null;
+    scene.setSelectedObject(focused ? (focused.action.body === 'rig' ? 'risers' : focused.action.body) : sceneObject());
     const request = passRequest();
     const complete = passMode === 'split' ? splitLines.length > 0 : gaps.every(Boolean);
     const error = complete ? model.validatePass(state, request) : null;
     passButton.disabled = animating || !complete || Boolean(error);
     const name = body() === 'rig' && !state.connected ? 'both risers' : bodyNames[body()];
     byId('pass-label').textContent = animating ? 'In progress…' : 'Pass ' + name + ' through';
-    scene.setCut(complete && !error && !animating ? model.passCut(state, request) : null);
+    if (focused && !animating) {
+      const guide = model.actionGuide(state, focused.action);
+      scene.setSelection({ entry: guide.first, exit: guide.second });
+      if (guide.arc) scene.setArc(guide.arc);
+      else scene.setCut(guide.arrow);
+    } else scene.setCut(complete && !error && !animating ? model.passCut(state, request) : null);
     if (!animating) {
       let message = 'Choose the entry and exit gaps.';
       if (passMode === 'split') {
@@ -285,6 +320,7 @@
   }
 
   function recordEdit() {
+    clearFocus();
     history.push({ state: structuredClone(state), dirty });
     future.length = 0;
     if (history.length > 50) history.shift();
@@ -337,6 +373,7 @@
 
   function toggleSplitLine(id) {
     if (!id) return;
+    clearFocus();
     const zoneBefore = gapZone();
     const stemOf = line => model.strand(line)?.stem;
     if (splitLines.includes(id)) splitLines = splitLines.filter(line => line !== id);
@@ -364,8 +401,8 @@
   }
 
   function syncGaps() {
+    renderSplitLines();
     if (passMode === 'split') {
-      renderSplitLines();
       scene.setSelection({ entry: splitLines, exit: [] });
       return;
     }
@@ -377,6 +414,7 @@
   }
 
   function setGap(index, id) {
+    clearFocus();
     const zoneBefore = gapZone();
     const existing = gaps.indexOf(id);
     if (id && existing >= 0) gaps[existing] = '';
@@ -474,6 +512,7 @@
     if (animating || !history.length) return;
     gesture = null;
     preview = null;
+    clearFocus();
     future.push({ state: structuredClone(state), dirty });
     ({ state, dirty } = history.pop());
     finishedMessage = 'Last change undone.';
@@ -484,6 +523,7 @@
     if (animating || !future.length) return;
     gesture = null;
     preview = null;
+    clearFocus();
     history.push({ state: structuredClone(state), dirty });
     ({ state, dirty } = future.pop());
     finishedMessage = 'Change redone.';
@@ -556,6 +596,13 @@
     gaps = ['', '', '', ''];
     splitLines = [];
     nextPick = 0;
+    focusedStep = null;
+    reverseBox.checked = false;
+    finishedMessage = '';
+    scene.setTilt(null);
+    scene.setHover(null);
+    scene.setCut(null);
+    choosePassMode('gaps');
     syncGaps();
     chooseView('iso');
     chooseMode('direct');

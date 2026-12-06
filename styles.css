@@ -251,6 +251,9 @@ select {
 .ops-list .op-number { color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 640; }
 .ops-list li.cancelled { background: transparent; border-style: dashed; color: var(--muted); }
 .ops-list li.cancelled span:last-child { text-decoration: line-through; }
+.ops-list li.step { cursor: pointer; }
+.ops-list li.step:hover { border-color: var(--focus); }
+.ops-list li.step.focused { border-color: var(--focus); box-shadow: inset 0 0 0 1px var(--focus); }
 .ops-list li.group { display: block; padding: 0; background: transparent; }
 .ops-list li.group summary { cursor: pointer; padding: 6px 8px; font-weight: 640; color: var(--ink); border-radius: 6px; }
 .ops-list li.group summary:hover { background: var(--hover); }

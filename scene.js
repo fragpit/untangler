@@ -311,6 +311,38 @@ function createUntanglerScene(host, model) {
     render();
   }
 
+  function setArc(arc) {
+    for (const child of [...cut.children]) {
+      child.geometry.dispose();
+      cut.remove(child);
+    }
+    cut.visible = Boolean(arc);
+    if (arc) {
+      const center = toVector(arc.center);
+      const sweep = (arc.clockwise ? 1 : -1) * Math.PI * 1.6;
+      const start = -Math.PI / 2 - sweep / 2;
+      const points = [];
+      for (let i = 0; i <= 48; i++) {
+        const angle = start + sweep * i / 48;
+        points.push(new Vector3(center.x + arc.radius * Math.cos(angle), center.y, center.z + arc.radius * Math.sin(angle)));
+      }
+      const tip = points.at(-1);
+      const direction = tip.clone().sub(points.at(-3)).normalize();
+      const headLength = 0.34;
+      const base = tip.clone().addScaledVector(direction, -headLength);
+      points[points.length - 1] = base;
+      const tube = new Mesh(new TubeGeometry(new CatmullRomCurve3(points), 64, 0.022, 6, false), cutMaterial);
+      const head = new Mesh(new ConeGeometry(0.11, headLength, 16), cutMaterial);
+      head.position.copy(base).addScaledVector(direction, headLength / 2);
+      head.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), direction);
+      for (const mesh of [tube, head]) {
+        mesh.renderOrder = 3;
+        cut.add(mesh);
+      }
+    }
+    render();
+  }
+
   function setHover(id) {
     if (id === hovering) return;
     hovering = id;
@@ -481,7 +513,7 @@ function createUntanglerScene(host, model) {
 
   updateTheme();
   return {
-    canvas: renderer.domElement, update, setSelectedObject, setSelection, setCut, setHover, setTilt, showAttachments,
+    canvas: renderer.domElement, update, setSelectedObject, setSelection, setCut, setArc, setHover, setTilt, showAttachments,
     setView, setFramingAspect, orbit, screenOffset, screenAxes, pan, changeZoom, pickBody, pickLine, updateTheme,
   };
 }

@@ -828,11 +828,67 @@
       return state.seq;
     }
 
+    const actionKeys = ['kind', 'body', 'halfTurns', 'axis', 'turns', 'entry', 'exit', 'mode', 'lines', 'zone', 't', 'end'];
+
     function stamp(state, op) {
       op.seq = nextSeq(state);
       state.log ??= [];
-      state.log.push({ n: op.seq, text: describe(op), active: true });
+      const action = Object.fromEntries(actionKeys.filter(key => op[key] !== undefined).map(key => [key, structuredClone(op[key])]));
+      state.log.push({ n: op.seq, text: describe(op), active: true, action });
       return op;
+    }
+
+    function arrowAcross(cfg, list, point, dir, reverse) {
+      const length = Math.hypot(dir[0], dir[1]) || 1;
+      const unit = [dir[0] / length, dir[1] / length];
+      const along = list.map(i => (cfg[i][0] - point[0]) * unit[0] + (cfg[i][1] - point[1]) * unit[1]);
+      let ends = [Math.min(...along) - 0.3, Math.max(...along) + 0.3].map(k => [point[0] + unit[0] * k, point[1] + unit[1] * k]);
+      if (reverse) ends = ends.reverse();
+      return ends;
+    }
+
+    /**
+     * Describes how to show one recorded action in the current scene: the body, the lines on
+     * each side or in each gap, and an arrow or a turning arc for its direction.
+     */
+    function actionGuide(state, action) {
+      const op = structuredClone(action);
+      const probe = { ...op, probe: true };
+      const trial = { ...state, ops: [...state.ops] };
+      if (op.kind === 'pass') trial.ops.splice(insertIndex(trial.ops, op), 0, probe);
+      else if (op.body === 'canopy') trial.ops.push(probe);
+      else trial.ops.unshift(probe);
+      const ops = prepare(trial);
+      const placed = ops.find(item => item.probe);
+      const zone = placed.zone;
+      const cfg = inputConfig(ops, zone, placed.center);
+      for (const item of ops) if (item.persist === 'above' && item.slab[0] < placed.center) applyTwist(item, cfg, zone, 1);
+      const s = shear(state, placed.center);
+      const world = p => [p[0] + s[0], s[1], p[1] + s[2]];
+      const ids = list => list.map(i => strands[zone][i].id);
+      const bodyList = members(op.body, zone);
+      const guide = { object: op.body, first: [], second: [], arrow: null, arc: null };
+      if (op.kind === 'twist') {
+        const center = bboxCenter(cfg, bodyList);
+        guide.first = ids(bodyList);
+        guide.arc = { center: world(center), radius: radius(cfg, bodyList, center) + 0.25, clockwise: op.halfTurns > 0 };
+        return guide;
+      }
+      const { point, dir } = cutLine(placed, cfg, zone);
+      if (op.kind === 'flip') {
+        guide.first = ids(placed.clusters[0].members);
+        guide.second = ids(placed.clusters[1].members);
+        guide.arrow = arrowAcross(cfg, bodyList, point, dir, op.turns < 0).map(world);
+      } else if (op.mode === 'split') {
+        guide.first = [...op.lines];
+        guide.arrow = arrowAcross(cfg, bodyList, point, dir, op.turns < 0).map(world);
+      } else {
+        guide.first = [...op.entry];
+        guide.second = [...op.exit];
+        const ends = [[point[0] - dir[0] * 0.35, point[1] - dir[1] * 0.35], [point[0] + dir[0] * 1.35, point[1] + dir[1] * 1.35]];
+        guide.arrow = (op.turns < 0 ? ends.reverse() : ends).map(world);
+      }
+      return guide;
     }
 
     /**
@@ -1166,7 +1222,7 @@
       config, stems, leaves, groups: config.groups, zones: ZONES, forkT: T_FORK,
       canopyPoint, initialState, motionBody, zoneOf, strand, lineRange, twistPreview,
       addTwist, addFlip, addPass, validatePass, passCut, evaluate, sectionAt, windings, measure, describe, validState,
-      simplify, tidy, randomTangle,
+      simplify, tidy, randomTangle, actionGuide,
     };
   }
 

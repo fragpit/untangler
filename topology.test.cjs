@@ -301,6 +301,25 @@ test('a random tangle makes the chosen number of valid moves and keeps them as a
   }
 });
 
+test('each recorded step can be shown again with its lines, body and direction', () => {
+  const state = model.initialState(true);
+  model.addFlip(state, 'risers', 'x', 1);
+  model.addTwist(state, 'canopy', -1);
+  model.addPass(state, { object: 'risers', mode: 'split', lines: ['L-LBR'], t: 0.25 });
+  model.addPass(state, { object: 'canopy', entry: ['L-A1', 'L-A2'], exit: ['L-D3', 'L-D4'], t: 0.7 });
+  const [flip, twist, split, gaps] = state.log.map(entry => model.actionGuide(state, entry.action));
+  assert.equal(flip.object, 'rig');
+  assert.ok(flip.first.every(id => id.startsWith('L-')) && flip.second.every(id => id.startsWith('R-')), 'a flip shows its two sides');
+  assert.equal(flip.arrow.length, 2);
+  assert.equal(twist.object, 'canopy');
+  assert.equal(twist.arc.clockwise, false);
+  assert.equal(twist.first.length, model.leaves.length);
+  assert.deepEqual(split.first, ['L-LBR']);
+  assert.deepEqual([gaps.first, gaps.second], [['L-A1', 'L-A2'], ['L-D3', 'L-D4']]);
+  const reversed = model.actionGuide(state, { ...state.log[2].action, turns: -1 });
+  assert.deepEqual(reversed.arrow, [...split.arrow].reverse(), 'the arrow turns round with the direction');
+});
+
 test('every knot is marked with the total angle of its twist', () => {
   const state = model.initialState(true);
   model.addFlip(state, 'risers', 'x', 2);
