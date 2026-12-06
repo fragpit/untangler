@@ -41,6 +41,7 @@
   --line-lower: #656c79;
   --line-first: #8f4d00;
   --line-second: #006b9a;
+  --line-inspect: #6a9e00;
 }
 
 :root[data-theme="dark"] {
@@ -82,6 +83,7 @@
   --line-lower: #b3bec8;
   --line-first: #ffe392;
   --line-second: #ace4ff;
+  --line-inspect: #c8ff4a;
 }
 
 * { box-sizing: border-box; }

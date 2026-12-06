@@ -25,7 +25,7 @@
   const opsList = byId('ops-list');
   const tip = byId('line-tip');
   const hint = {
-    direct: 'Drag an object sideways to twist, up or down to flip · Shift-drag to roll · Drag empty space to orbit · Right-drag to pan',
+    direct: 'Drag an object sideways to twist, up or down to flip · Shift-drag to roll · Click a line to mark it · Drag empty space to orbit · Right-drag to pan',
     move: 'Drag the canopy or the rig to move it · Shift to move in depth',
     lines: 'Click lines for the entry gap, then the exit gap · Drag to orbit',
     split: 'Click the lines that stay on one side of the pass · Drag to orbit',
@@ -159,6 +159,7 @@
   splitSelect.value = '';
   let passMode = 'gaps';
   let splitLines = [];
+  let inspectedLines = [];
 
   function body() {
     return model.motionBody(state, object);
@@ -189,7 +190,7 @@
     undoButton.disabled = animating || history.length === 0;
     redoButton.disabled = animating || future.length === 0;
     randomButton.disabled = animating;
-    const highlighted = focusedStep !== null || gaps.some(Boolean) || splitLines.length > 0;
+    const highlighted = focusedStep !== null || gaps.some(Boolean) || splitLines.length > 0 || inspectedLines.length > 0;
     resetButton.disabled = animating || !(dirty || highlighted);
   }
 
@@ -343,7 +344,20 @@
     updateControls();
   }
 
+  function setInspectedLines(ids) {
+    inspectedLines = ids;
+    scene.setInspected(inspectedLines);
+    updateHistory();
+  }
+
+  function inspectLine(id) {
+    const stemOf = line => model.strand(line)?.stem;
+    if (inspectedLines.includes(id)) setInspectedLines(inspectedLines.filter(line => line !== id));
+    else setInspectedLines([...inspectedLines.filter(line => stemOf(id) !== line && stemOf(line) !== id), id]);
+  }
+
   function chooseMode(next) {
+    if (next === 'lines') setInspectedLines([]);
     mode = next;
     viewport.dataset.mode = mode;
     modeButtons.forEach(button => button.setAttribute('aria-pressed', button.dataset.modeButton === mode));
@@ -611,6 +625,7 @@
     splitLines = [];
     nextPick = 0;
     focusedStep = null;
+    setInspectedLines([]);
     reverseBox.checked = false;
     finishedMessage = '';
     scene.setTilt(null);
@@ -839,6 +854,10 @@
 
   canvas.addEventListener('pointerup', event => {
     if (!gesture || event.pointerId !== gesture.id) return;
+    if (mode === 'direct' && gesture.action === 'orbit' && gesture.distance < 3 && !animating) {
+      const id = scene.pickLine(event);
+      if (id) inspectLine(id);
+    }
     if (gesture.selecting && gesture.distance < 3 && !animating) {
       const id = scene.pickLine(event);
       if (id && passMode === 'split') toggleSplitLine(id);

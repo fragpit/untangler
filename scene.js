@@ -152,6 +152,8 @@ function createUntanglerScene(host, model) {
   const curves = new Map();
   const highlights = new Map();
   let selectionColors = [];
+  let inspectColor = '#ffffff';
+  let inspected = [];
   let selection = { entry: [], exit: [] };
   let hovering = null;
   let selectedObject = 'canopy';
@@ -184,6 +186,7 @@ function createUntanglerScene(host, model) {
       colors.set(id, color);
       for (const branch of stemBranches.get(id) ?? []) colors.set(branch, color);
     };
+    inspected.forEach(id => paint(id, inspectColor));
     selection.entry.forEach(id => id && paint(id, selectionColors[0]));
     selection.exit.forEach(id => id && paint(id, selectionColors[1]));
     if (hovering && !colors.has(hovering)) paint(hovering, threads.get(hovering).material.color);
@@ -343,6 +346,12 @@ function createUntanglerScene(host, model) {
     render();
   }
 
+  function setInspected(ids) {
+    inspected = [...ids];
+    updateHighlights();
+    render();
+  }
+
   function setHover(id) {
     if (id === hovering) return;
     hovering = id;
@@ -359,6 +368,7 @@ function createUntanglerScene(host, model) {
     const style = getComputedStyle(host);
     const color = token => style.getPropertyValue(token).trim();
     selectionColors = ['--line-first', '--line-second'].map(color);
+    inspectColor = color('--line-inspect');
     objectTint.set(color('--focus'));
     updateObjectHighlight();
     floor.material.color.set(color('--grid-line'));
@@ -513,7 +523,7 @@ function createUntanglerScene(host, model) {
 
   updateTheme();
   return {
-    canvas: renderer.domElement, update, setSelectedObject, setSelection, setCut, setArc, setHover, setTilt, showAttachments,
+    canvas: renderer.domElement, update, setSelectedObject, setSelection, setInspected, setCut, setArc, setHover, setTilt, showAttachments,
     setView, setFramingAspect, orbit, screenOffset, screenAxes, pan, changeZoom, pickBody, pickLine, updateTheme,
   };
 }
