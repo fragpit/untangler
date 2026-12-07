@@ -105,7 +105,10 @@ a { color: inherit; }
 .brand-icon { width: 33px; height: 33px; border-radius: 8px; display: grid; place-items: center; background: #272c29; color: #ffac86; }
 .header-divider { height: 18px; width: 1px; background: var(--rule); }
 .header-description, .manual-link { font-size: 13px; color: var(--muted); }
-.manual-link { margin-left: auto; text-decoration: none; padding: 9px 0 9px 9px; }
+.canopy-pick { margin-left: auto; display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--muted); }
+.canopy-pick select { width: auto; min-width: 0; padding-block: 6px; }
+.model-type b { font-weight: inherit; }
+.manual-link { text-decoration: none; padding: 9px 0 9px 9px; }
 .manual-link:hover { color: var(--ink); }
 .manual-link span { margin-left: 5px; color: var(--axis-x); }
 

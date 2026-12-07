@@ -6,8 +6,35 @@
     const saved = Number(localStorage.getItem(spacingKey));
     if (saved >= 1 && saved <= 1.6) chordScale = saved;
   } catch {}
-  let model = topology.createModel({ ...topology.horizon150(), chordScale });
+  const canopyKey = 'untangler.canopy';
+  let canopyId = new URLSearchParams(window.location.search).get('canopy');
+  if (!topology.canopies.some(item => item.id === canopyId)) {
+    try { canopyId = localStorage.getItem(canopyKey); } catch {}
+  }
+  const canopy = topology.canopies.find(item => item.id === canopyId) ?? topology.canopies[0];
+  const buildConfig = () => ({ ...canopy.build(), chordScale });
+  let model = topology.createModel(buildConfig());
+  const straightLines = model.config.cascades === false;
   const byId = (id) => document.getElementById(id);
+  const meta = model.config.meta;
+  byId('model-maker').textContent = meta.maker;
+  byId('model-kind').textContent = meta.type;
+  byId('model-name').textContent = meta.name;
+  byId('model-note').textContent = meta.note;
+  byId('manual-label').textContent = meta.chart.label;
+  byId('manual-link').href = meta.chart.href;
+  document.title = meta.name + ' | Untangler';
+  const canopySelect = byId('canopy-select');
+  for (const item of topology.canopies) canopySelect.append(new Option(item.label, item.id));
+  canopySelect.value = canopy.id;
+  canopySelect.addEventListener('change', () => {
+    try { localStorage.setItem(canopyKey, canopySelect.value); } catch {}
+    window.location.search = '';
+  });
+  if (model.config.singleRiser) {
+    for (const element of document.querySelectorAll('[data-object="left"], [data-object="right"], .connection-control')) element.hidden = true;
+  }
+  if (!model.config.rowSpacing) document.querySelector('.row-spacing').hidden = true;
   const viewport = byId('viewport');
   const objectButtons = [...document.querySelectorAll('[data-object]')];
   const modeButtons = [...document.querySelectorAll('[data-mode-button]')];
@@ -68,7 +95,7 @@
     return;
   }
 
-  const storageKey = 'untangler.horizon150.v3';
+  const storageKey = 'untangler.' + canopy.id + '.v3';
   let state = model.initialState();
   let restored = false;
   try {
@@ -104,6 +131,7 @@
     url.hash = '';
     url.searchParams.set('random', steps);
     url.searchParams.set('level', level);
+    if (canopy !== topology.canopies[0]) url.searchParams.set('canopy', canopy.id);
     return url.toString();
   }
 
@@ -153,14 +181,21 @@
       select.append(optgroup);
     }
   }
-  const lowerGroups = { AB: 'Lower A/B lines', CD: 'Lower C/D lines', brake: 'Lower brake lines' };
-  for (const [key, label] of Object.entries(lowerGroups)) {
-    appendOptions(label, '--line-lower', model.stems.filter(stem => stem.group === key));
-  }
-  appendLegend('Lower lines', '--line-lower');
-  for (const [key, group] of Object.entries(model.groups)) {
-    appendLegend(group.label, group.color);
-    appendOptions('Upper ' + group.label, group.color, model.leaves.filter(leaf => leaf.group === key));
+  if (straightLines) {
+    for (const [key, group] of Object.entries(model.groups)) {
+      appendLegend(group.label, group.color);
+      appendOptions(group.label, group.color, model.stems.filter(stem => stem.group === key));
+    }
+  } else {
+    const lowerGroups = { AB: 'Lower A/B lines', CD: 'Lower C/D lines', brake: 'Lower brake lines' };
+    for (const [key, label] of Object.entries(lowerGroups)) {
+      appendOptions(label, '--line-lower', model.stems.filter(stem => stem.group === key));
+    }
+    appendLegend('Lower lines', '--line-lower');
+    for (const [key, group] of Object.entries(model.groups)) {
+      appendLegend(group.label, group.color);
+      appendOptions('Upper ' + group.label, group.color, model.leaves.filter(leaf => leaf.group === key));
+    }
   }
   for (const select of [...selects, splitSelect]) select.prepend(new Option('Select a line', ''));
   splitSelect.value = '';
@@ -475,7 +510,7 @@
   spacingInput.addEventListener('input', () => {
     chordScale = Number(spacingInput.value) / 100;
     spacingValue.value = spacingInput.value + '%';
-    model = topology.createModel({ ...topology.horizon150(), chordScale });
+    model = topology.createModel(buildConfig());
     scene.setCanopyScale(model.canopyFrame.scale);
     show();
     updateControls();
@@ -768,6 +803,10 @@
   }
 
   const canvas = scene.canvas;
+  function pickedLine(event) {
+    const id = scene.pickLine(event);
+    return id && straightLines && model.zoneOf(id) === 'upper' ? model.strand(id).stem : id;
+  }
   canvas.addEventListener('contextmenu', event => event.preventDefault());
   canvas.addEventListener('wheel', event => {
     event.preventDefault();
@@ -793,9 +832,10 @@
 
   canvas.addEventListener('pointermove', event => {
     if (mode === 'lines' && !gesture) {
-      const id = scene.pickLine(event);
+      const id = pickedLine(event);
       tip.hidden = !id;
-      tip.textContent = id ? id + (model.zoneOf(id) === 'lower' ? ' · lower line' : ' · upper line') : '';
+      const name = straightLines ? (id === 'C' ? 'Centre line' : 'Line ' + id) : id + (model.zoneOf(id) === 'lower' ? ' · lower line' : ' · upper line');
+      tip.textContent = id ? name : '';
       tip.style.left = Math.min(event.offsetX, viewport.clientWidth - tip.offsetWidth - 13) + 'px';
       tip.style.top = Math.min(event.offsetY, viewport.clientHeight - 33) + 'px';
       scene.setHover(id);
@@ -877,11 +917,11 @@
   canvas.addEventListener('pointerup', event => {
     if (!gesture || event.pointerId !== gesture.id) return;
     if (mode === 'direct' && gesture.action === 'orbit' && gesture.distance < 3 && !animating) {
-      const id = scene.pickLine(event);
+      const id = pickedLine(event);
       if (id) inspectLine(id);
     }
     if (gesture.selecting && gesture.distance < 3 && !animating) {
-      const id = scene.pickLine(event);
+      const id = pickedLine(event);
       if (id && passMode === 'split') toggleSplitLine(id);
       else if (id) {
         const index = gaps.indexOf(id);

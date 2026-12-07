@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { createModel, horizon150 } = require('./topology.js');
+const { createModel, horizon150, davinciComma110 } = require('./topology.js');
 
 const model = createModel(horizon150());
 function oracleFor(model) {
@@ -38,10 +38,11 @@ function pairsOf(ids) {
 
 function randomSequence(model, random) {
   const pick = list => list[Math.floor(random() * list.length)];
+  const detachable = !model.config.singleRiser;
   const state = model.initialState(random() < 0.5);
   const steps = 1 + Math.floor(random() * 6);
   for (let step = 0; step < steps; step++) {
-    if (random() < 0.2) state.connected = !state.connected;
+    if (detachable && random() < 0.2) state.connected = !state.connected;
     const object = pick(state.connected ? ['canopy', 'risers'] : ['canopy', 'risers', 'left', 'right']);
     const choice = random();
     if (choice < 0.3) model.addTwist(state, object, pick([-2, -1, 1, 2, 4]));
@@ -158,6 +159,37 @@ test('twists of line groups stay apart across a twist of the whole body and join
     assertOracle(state, 'apart ' + direction);
     model.addTwist(state, 'canopy', -2);
     assert.deepEqual(state.ops.map(model.describe), after);
+  }
+});
+
+test('a round reserve on a single riser winds its lines exactly as the operations say', () => {
+  const comma = createModel(davinciComma110());
+  const check = oracleFor(comma);
+  check(comma.initialState(), 'comma canonical');
+  assert.equal(comma.stems.length, 17);
+  assert.equal(comma.leaves.length, 17);
+  assert.deepEqual(comma.lineZones, ['lower']);
+  for (const seed of [5, 17, 42]) {
+    let value = seed;
+    const random = () => (value = (value * 16807) % 2147483647) / 2147483647;
+    for (let run = 0; run < 40; run++) {
+      const state = randomSequence(comma, random);
+      assert.equal(state.connected, true);
+      check(state, `comma seed ${seed} run ${run} ` + state.ops.map(comma.describe).join(', '));
+    }
+  }
+});
+
+test('a round reserve keeps relative motion: rig and canopy flips through the centre cancel', () => {
+  const comma = createModel(davinciComma110());
+  for (const axis of ['x', 'z']) {
+    const state = comma.initialState();
+    comma.addFlip(state, 'risers', axis, 1);
+    comma.addFlip(state, 'canopy', axis, 1);
+    assert.deepEqual(state.ops, [], axis);
+    comma.addTwist(state, 'canopy', 2);
+    comma.addTwist(state, 'risers', 2);
+    assert.deepEqual(state.ops, [], axis + ' twist');
   }
 });
 

@@ -52,68 +52,6 @@ function createUntanglerScene(host, model) {
   canopy.scale.fromArray(model.canopyFrame.scale);
   scene.add(canopy);
 
-  const fabric = {
-    white: new Color(0xe4e9ef), blue: new Color(0x1d5fd6), sky: new Color(0x9cc6f2),
-    rib: new Color(0xd5dbe4), inside: new Color(0x223047), stabilizer: new Color(0x1b2129),
-  };
-  const ribs = 14;
-  const noseBand = 0.16;
-  const centerCell = 1 / 7;
-  const corner = { chord: 0.03, height: 0.14 };
-  const bulge = { up: 0.2, forward: 0.12 };
-  const bay = u => Math.sqrt(Math.abs(Math.sin(Math.PI * (u + 1) * ribs / 2)));
-  const thickness = (u, v) => 1.05 * (1 - 0.3 * u * u) * Math.max(0, 1 - v) ** 1.3 * (0.9 + 1.3 * v);
-  const frontHeight = u => thickness(u, corner.chord);
-  const wallTop = u => frontHeight(u) - corner.height;
-  const inletTop = u => 0.55 * frontHeight(u);
-  function upperHeight(u, v) {
-    if (v >= corner.chord) return thickness(u, v);
-    const angle = Math.acos(1 - v / corner.chord);
-    return wallTop(u) + corner.height * Math.sin(angle);
-  }
-  function upperPoint(u, sample) {
-    let v = sample.v ?? 0;
-    let h;
-    let up = 1;
-    let forward = 0;
-    let swell = 1;
-    if (sample.wall !== undefined) {
-      h = inletTop(u) + (wallTop(u) - inletTop(u)) * sample.wall;
-      up = 0;
-      forward = 1;
-    } else if (sample.angle !== undefined) {
-      v = corner.chord * (1 - Math.cos(sample.angle));
-      h = wallTop(u) + corner.height * Math.sin(sample.angle);
-      up = Math.sin(sample.angle);
-      forward = Math.cos(sample.angle);
-    } else {
-      h = thickness(u, v);
-      swell = h / frontHeight(u);
-    }
-    const point = model.canopyPoint(u, v, 0);
-    point[1] += h + up * bulge.up * swell * bay(u);
-    point[2] += forward * bulge.forward * swell * bay(u);
-    return point;
-  }
-  function bottomPoint(u, v) {
-    const point = model.canopyPoint(u, v, 0);
-    point[1] -= 0.04 * (thickness(u, v) / frontHeight(u)) * bay(u);
-    return point;
-  }
-  function ribPoint(u, v, side) {
-    const point = model.canopyPoint(u, v, 0);
-    point[1] += upperHeight(u, v) * side;
-    return point;
-  }
-  const spanSteps = Array.from({ length: ribs * 6 + 1 }, (_, i) => -1 + 2 * i / (ribs * 6));
-  const chordSteps = (from, to, count) => Array.from({ length: count + 1 }, (_, i) => from + (to - from) * (1 - Math.cos(Math.PI * i / count)) / 2);
-  const upperPath = [
-    ...[0, 0.25, 0.5, 0.75, 1].map(wall => ({ wall })),
-    ...Array.from({ length: 8 }, (_, i) => ({ angle: (i + 1) / 8 * Math.PI / 2 })),
-    ...chordSteps(corner.chord, noseBand, 6).slice(1).map(v => ({ v })),
-    ...chordSteps(noseBand, 1, 26).slice(1).map(v => ({ v })),
-  ];
-
   function fabricMesh(rows, columns, vertex, color) {
     const positions = [];
     const colors = [];
@@ -139,26 +77,117 @@ function createUntanglerScene(host, model) {
     bodyMeshes.push(mesh);
   }
 
-  const inCenter = u => Math.abs(u) < centerCell - 1e-6;
-  fabricMesh(spanSteps, upperPath, upperPoint,
-    (u, sample) => (sample.v === undefined || sample.v < noseBand || inCenter(u) ? fabric.blue : fabric.white));
-  fabricMesh(spanSteps, chordSteps(0, 1, 32), bottomPoint,
-    (u, v) => (inCenter(u) ? fabric.blue : fabric.white.clone().lerp(fabric.sky, Math.max(0, 1 - v / 0.35))));
-  const ribChord = [...chordSteps(0, corner.chord, 6), ...chordSteps(corner.chord, 1, 24).slice(1)];
-  const span = [0, 1];
-  for (let k = 0; k <= ribs; k++) {
-    const u = -1 + 2 * k / ribs;
-    const tip = k === 0 || k === ribs;
-    fabricMesh(ribChord, span, (v, side) => ribPoint(u, v, side), () => (tip ? fabric.white : fabric.rib));
-  }
-  fabricMesh(spanSteps, span, (u, side) => ribPoint(u, 0.025, side), () => fabric.inside);
-  for (const side of [-1, 1]) {
-    fabricMesh(chordSteps(0.3, 0.8, 12), span, (v, drop) => {
-      const point = model.canopyPoint(side, v, 0);
-      point[1] -= drop * 0.26 * Math.sin(Math.PI * (v - 0.3) / 0.5);
+  function buildWing() {
+    const fabric = {
+      white: new Color(0xe4e9ef), blue: new Color(0x1d5fd6), sky: new Color(0x9cc6f2),
+      rib: new Color(0xd5dbe4), inside: new Color(0x223047), stabilizer: new Color(0x1b2129),
+    };
+    const ribs = 14;
+    const noseBand = 0.16;
+    const centerCell = 1 / 7;
+    const corner = { chord: 0.03, height: 0.14 };
+    const bulge = { up: 0.2, forward: 0.12 };
+    const bay = u => Math.sqrt(Math.abs(Math.sin(Math.PI * (u + 1) * ribs / 2)));
+    const thickness = (u, v) => 1.05 * (1 - 0.3 * u * u) * Math.max(0, 1 - v) ** 1.3 * (0.9 + 1.3 * v);
+    const frontHeight = u => thickness(u, corner.chord);
+    const wallTop = u => frontHeight(u) - corner.height;
+    const inletTop = u => 0.55 * frontHeight(u);
+    function upperHeight(u, v) {
+      if (v >= corner.chord) return thickness(u, v);
+      const angle = Math.acos(1 - v / corner.chord);
+      return wallTop(u) + corner.height * Math.sin(angle);
+    }
+    function upperPoint(u, sample) {
+      let v = sample.v ?? 0;
+      let h;
+      let up = 1;
+      let forward = 0;
+      let swell = 1;
+      if (sample.wall !== undefined) {
+        h = inletTop(u) + (wallTop(u) - inletTop(u)) * sample.wall;
+        up = 0;
+        forward = 1;
+      } else if (sample.angle !== undefined) {
+        v = corner.chord * (1 - Math.cos(sample.angle));
+        h = wallTop(u) + corner.height * Math.sin(sample.angle);
+        up = Math.sin(sample.angle);
+        forward = Math.cos(sample.angle);
+      } else {
+        h = thickness(u, v);
+        swell = h / frontHeight(u);
+      }
+      const point = model.canopyPoint(u, v, 0);
+      point[1] += h + up * bulge.up * swell * bay(u);
+      point[2] += forward * bulge.forward * swell * bay(u);
       return point;
-    }, () => fabric.stabilizer);
+    }
+    function bottomPoint(u, v) {
+      const point = model.canopyPoint(u, v, 0);
+      point[1] -= 0.04 * (thickness(u, v) / frontHeight(u)) * bay(u);
+      return point;
+    }
+    function ribPoint(u, v, side) {
+      const point = model.canopyPoint(u, v, 0);
+      point[1] += upperHeight(u, v) * side;
+      return point;
+    }
+    const spanSteps = Array.from({ length: ribs * 6 + 1 }, (_, i) => -1 + 2 * i / (ribs * 6));
+    const chordSteps = (from, to, count) => Array.from({ length: count + 1 }, (_, i) => from + (to - from) * (1 - Math.cos(Math.PI * i / count)) / 2);
+    const upperPath = [
+      ...[0, 0.25, 0.5, 0.75, 1].map(wall => ({ wall })),
+      ...Array.from({ length: 8 }, (_, i) => ({ angle: (i + 1) / 8 * Math.PI / 2 })),
+      ...chordSteps(corner.chord, noseBand, 6).slice(1).map(v => ({ v })),
+      ...chordSteps(noseBand, 1, 26).slice(1).map(v => ({ v })),
+    ];
+
+    const inCenter = u => Math.abs(u) < centerCell - 1e-6;
+    fabricMesh(spanSteps, upperPath, upperPoint,
+      (u, sample) => (sample.v === undefined || sample.v < noseBand || inCenter(u) ? fabric.blue : fabric.white));
+    fabricMesh(spanSteps, chordSteps(0, 1, 32), bottomPoint,
+      (u, v) => (inCenter(u) ? fabric.blue : fabric.white.clone().lerp(fabric.sky, Math.max(0, 1 - v / 0.35))));
+    const ribChord = [...chordSteps(0, corner.chord, 6), ...chordSteps(corner.chord, 1, 24).slice(1)];
+    const span = [0, 1];
+    for (let k = 0; k <= ribs; k++) {
+      const u = -1 + 2 * k / ribs;
+      const tip = k === 0 || k === ribs;
+      fabricMesh(ribChord, span, (v, side) => ribPoint(u, v, side), () => (tip ? fabric.white : fabric.rib));
+    }
+    fabricMesh(spanSteps, span, (u, side) => ribPoint(u, 0.025, side), () => fabric.inside);
+    for (const side of [-1, 1]) {
+      fabricMesh(chordSteps(0.3, 0.8, 12), span, (v, drop) => {
+        const point = model.canopyPoint(side, v, 0);
+        point[1] -= drop * 0.26 * Math.sin(Math.PI * (v - 0.3) / 0.5);
+        return point;
+      }, () => fabric.stabilizer);
+    }
   }
+
+  function buildRound() {
+    const { count, skirtRadius, apexDrop, unit } = model.config.round;
+    const white = new Color(0xe9ecf1);
+    const seam = new Color(0xc9d0da);
+    const band = new Color(0x2a6fd8);
+    const profile = s => {
+      const p = [[skirtRadius, 0], [skirtRadius * 1.07, 1.0 * unit], [skirtRadius * 0.7, 2.0 * unit], [0, apexDrop]];
+      const k = 1 - s;
+      const mix = i => k ** 3 * p[0][i] + 3 * k * k * s * p[1][i] + 3 * k * s * s * p[2][i] + s ** 3 * p[3][i];
+      return [mix(0), mix(1)];
+    };
+    const angleOf = g => (g + 0.5) * 2 * Math.PI / count;
+    const across = Array.from({ length: 9 }, (_, i) => i / 8);
+    const along = Array.from({ length: 29 }, (_, i) => i / 28);
+    for (let gore = 0; gore < count; gore++) {
+      fabricMesh(across, along, (w, s) => {
+        const angle = angleOf(gore) + w * 2 * Math.PI / count;
+        const [radius, height] = profile(s);
+        const swell = 1 + 0.045 * Math.sin(Math.PI * w) * Math.sin(Math.PI * Math.min(1, s * 1.4));
+        return [-radius * swell * Math.sin(angle), height + 0.12 * unit * Math.sin(Math.PI * w) * s * (1 - s), radius * swell * Math.cos(angle)];
+      }, (w, s) => (s < 0.07 ? band : w < 0.06 || w > 0.94 ? seam : white));
+    }
+  }
+
+  if (model.config.round) buildRound();
+  else buildWing();
 
   function makeRiser(key, side) {
     const group = new Group();
@@ -189,7 +218,27 @@ function createUntanglerScene(host, model) {
     return group;
   }
 
-  const bodies = { canopy, left: makeRiser('left', -1), right: makeRiser('right', 1) };
+  function makeSingleRiser(key) {
+    const group = new Group();
+    scene.add(group);
+    const nylon = new MeshStandardMaterial({ color: 0x293140, roughness: 0.97 });
+    const metal = new MeshStandardMaterial({ color: 0x97a8bc, metalness: 0.6, roughness: 0.32 });
+    for (const [mesh, position] of [
+      [new Mesh(new BoxGeometry(0.16, 0.72, 0.06), nylon), [0, -0.1, 0]],
+      [new Mesh(new TorusGeometry(0.085, 0.024, 8, 20), metal), [0, 0.27, 0]],
+    ]) {
+      mesh.position.set(...position);
+      mesh.userData.object = key;
+      group.add(mesh);
+      bodyMeshes.push(mesh);
+    }
+    return group;
+  }
+
+  const single = Boolean(model.config.singleRiser);
+  const bodies = single
+    ? { canopy, left: makeSingleRiser('left'), right: new Group() }
+    : { canopy, left: makeRiser('left', -1), right: makeRiser('right', 1) };
   const harness = new Group();
   scene.add(harness);
   bodies.risers = harness;
@@ -222,7 +271,7 @@ function createUntanglerScene(host, model) {
     scene.add(thread);
     threads.set(id, thread);
   }
-  for (const stem of model.stems) makeThread(stem.id, '--line-lower');
+  for (const stem of model.stems) makeThread(stem.id, model.config.cascades === false ? model.groups[stem.group].color : '--line-lower');
   for (const leaf of model.leaves) makeThread(leaf.id, model.groups[leaf.group].color);
 
   const attachments = new Group();
@@ -514,7 +563,7 @@ function createUntanglerScene(host, model) {
         .applyQuaternion(bodies[key].quaternion).add(bodies[key].position).project(camera);
       badge.style.left = ((point.x + 1) * width / 2) + 'px';
       badge.style.top = ((1 - point.y) * height / 2) + 'px';
-      badge.hidden = Math.abs(point.x) > 0.91 || Math.abs(point.y) > 0.87;
+      badge.hidden = single || Math.abs(point.x) > 0.91 || Math.abs(point.y) > 0.87;
     }
     opBadges.forEach((badge, index) => {
       const mark = marks[index];

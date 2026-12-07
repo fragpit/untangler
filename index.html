@@ -34,8 +34,10 @@
       </div>
       <span class="header-divider"></span>
       <span class="header-description">Line set editor</span>
-      <a class="manual-link" href="Докс/PD_Horizon_120-150_Line_Trim_Chart.pdf" target="_blank"
-        rel="noopener">PD line trim chart <span aria-hidden="true">↗</span></a>
+      <label class="canopy-pick" for="canopy-select"><span>Canopy</span>
+        <select id="canopy-select"></select></label>
+      <a class="manual-link" id="manual-link" href="Докс/PD_Horizon_120-150_Line_Trim_Chart.pdf" target="_blank"
+        rel="noopener"><span id="manual-label">PD line trim chart</span> <span aria-hidden="true">↗</span></a>
       <button type="button" class="button theme-toggle" id="theme" aria-label="Dark theme"
         aria-pressed="false" title="Switch to dark theme">
         <svg class="moon-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M16.9 12A7.1 7.1 0 0 1 8 3.1 7.2 7.2 0 1 0 16.9 12Z"/></svg>
@@ -47,8 +49,8 @@
   <main class="workspace">
     <div class="workspace-heading">
       <div>
-        <p class="model-type">Performance Designs <span></span> 7-cell canopy</p>
-        <h1>PD Horizon 150</h1>
+        <p class="model-type"><b id="model-maker">Performance Designs</b> <span></span> <b id="model-kind">7-cell canopy</b></p>
+        <h1 id="model-name">PD Horizon 150</h1>
       </div>
       <div class="history">
         <button type="button" class="button" id="random" title="Make a random tangle to untangle">
@@ -184,7 +186,7 @@
       </aside>
     </div>
 
-    <p class="model-note">Training model based on the HZ-150 line trim chart. Canopy shape and cascade junction heights are schematic. Every line crossing comes from the operations list.</p>
+    <p class="model-note"><span id="model-note">Training model based on the HZ-150 line trim chart. Canopy shape and cascade junction heights are schematic.</span> Every line crossing comes from the operations list.</p>
   </main>
 
   <dialog class="dialog" id="random-dialog" aria-labelledby="random-title">

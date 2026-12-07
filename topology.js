@@ -58,12 +58,91 @@
       }
       stems.push({ id: prefix + 'LBR', riser, link: 'rear', group: 'brake', anchor: [side * riserX, -linkZ - 0.09], forkBack: 0.5, bend: 3 });
     }
+    function mirroredPairs(zone) {
+      const front = zone === 'lower' ? 'AB' : 'A';
+      const rear = zone === 'lower' ? 'CD' : 'D';
+      const pairs = [[['L-' + front + '1', 'R-' + front + '1'], ['L-' + rear + '1', 'R-' + rear + '1']]];
+      for (const side of ['L-', 'R-']) {
+        for (let i = 1; i < 4; i++) {
+          pairs.push([[side + front + i, side + front + (i + 1)], [side + rear + i, side + rear + (i + 1)]]);
+        }
+      }
+      return pairs;
+    }
     return {
-      id: 'horizon150', groups, stems, leaves,
+      id: 'horizon150', groups, stems, leaves, mirroredPairs,
+      meta: {
+        maker: 'Performance Designs', type: '7-cell canopy', name: 'PD Horizon 150', shape: 'wing',
+        chart: { label: 'PD line trim chart', href: 'Докс/PD_Horizon_120-150_Line_Trim_Chart.pdf' },
+        note: 'Training model based on the HZ-150 line trim chart. Canopy shape and cascade junction heights are schematic.',
+      },
       riserPose: { left: [-riserX, -2.85, 0], right: [riserX, -2.85, 0] },
-      linkHeight: 0.27, canopyOrigin: [0, 3.25, 0], canopyScale: 1.6, canopyChord: 1.36,
+      linkHeight: 0.27, canopyOrigin: [0, 3.25, 0], canopyScale: 1.6, canopyChord: 1.36, rowSpacing: true,
     };
   }
+
+  /**
+   * Describes the Davinci Comma 110 round reserve: 16 skirt lines, one per gore, and a
+   * centre line that pulls the apex down, all joined to a single riser. Lengths come from
+   * the Comma user manual, in metres scaled by the same factor as the Horizon.
+   */
+  function davinciComma110() {
+    const unit = 3.36;
+    const count = 16;
+    const lineLength = 6.10 * unit;
+    const skirtRadius = 2.3 * unit;
+    const skirtHeight = Math.sqrt(lineLength ** 2 - skirtRadius ** 2);
+    const apexDrop = 0.6 * unit;
+    const ring = 0.12;
+    const groups = {
+      q1: { label: 'Lines 1-4', color: '--line-a' },
+      q2: { label: 'Lines 5-8', color: '--line-b' },
+      q3: { label: 'Lines 9-12', color: '--line-c' },
+      q4: { label: 'Lines 13-16', color: '--line-d' },
+      apex: { label: 'Centre line', color: '--line-brake', centre: true },
+    };
+    const stems = [];
+    const leaves = [];
+    const around = (i, radius) => {
+      const angle = (i + 0.5) * 2 * Math.PI / count;
+      return [-radius * Math.sin(angle), radius * Math.cos(angle)];
+    };
+    for (let i = 0; i < count; i++) {
+      const id = String(i + 1);
+      const group = 'q' + (1 + Math.floor(i / 4));
+      const [x, z] = around(i, skirtRadius);
+      stems.push({ id, riser: 'single', group, anchor: around(i, ring) });
+      leaves.push({ id: id + "'", stem: id, riser: 'single', group, local: [x, 0, z], gore: i });
+    }
+    stems.push({ id: 'C', riser: 'single', group: 'apex', anchor: [0, 0] });
+    leaves.push({ id: "C'", stem: 'C', riser: 'single', group: 'apex', local: [0, apexDrop, 0] });
+    function mirroredPairs() {
+      const pairs = [];
+      for (let i = 0; i < count / 2; i++) {
+        const near = [String(i + 1), String(((i + 1) % count) + 1)];
+        const far = [String(((i + count / 2) % count) + 1), String(((i + count / 2 + 1) % count) + 1)];
+        pairs.push([near, far]);
+      }
+      return pairs;
+    }
+    return {
+      id: 'comma110', groups, stems, leaves, mirroredPairs, singleRiser: true, cascades: false,
+      meta: {
+        maker: 'Davinci', type: 'Round reserve, 16 gores', name: 'Davinci Comma 110', shape: 'round',
+        chart: { label: 'Comma manual', href: 'Докс/Davinci_Comma_Rescue_Manual.pdf' },
+        note: 'Training model based on the Comma 110 user manual: 16 gores, 6.10 m lines, a pulled down apex and a single riser. Canopy shape is schematic.',
+      },
+      round: { count, skirtRadius, apexDrop, unit },
+      riserPose: { left: [0, -2.85, 0], right: [0, -2.85, 0] },
+      linkHeight: 0.27, canopyOrigin: [0, -2.85 + 0.27 + skirtHeight, 0],
+    };
+  }
+
+  /** Lists the line sets the editor can load, the first one is the default. */
+  const canopies = [
+    { id: 'horizon150', label: 'PD Horizon 150', build: horizon150 },
+    { id: 'comma110', label: 'Davinci Comma 110', build: davinciComma110 },
+  ];
 
   /** Builds the topological model and its geometry for a line set description. */
   function createModel(config) {
@@ -79,7 +158,7 @@
     const origin = [base[0], linkY + (base[1] - linkY) * size, base[2]];
     const canopyFrame = { origin, scale: [size, size, size * (config.canopyChord ?? 1) * (config.chordScale ?? 1)] };
     for (const leaf of leaves) {
-      const point = canopyPoint(leaf.u, leaf.v);
+      const point = leaf.local ?? canopyPoint(leaf.u, leaf.v);
       leaf.top = point.map((value, k) => value * canopyFrame.scale[k] + origin[k]);
       leaf.stemIndex = stemIndex.get(leaf.stem);
       stems[leaf.stemIndex].leaves.push(leaf.id);
@@ -156,7 +235,7 @@
     }
 
     function initialState(connected = true) {
-      return { version: 3, connected, ops: [], offsets: { canopy: [0, 0, 0], rig: [0, 0, 0] } };
+      return { version: 3, connected: config.singleRiser ? true : connected, ops: [], offsets: { canopy: [0, 0, 0], rig: [0, 0, 0] } };
     }
 
     function motionBody(state, object) {
@@ -401,8 +480,11 @@
       const { point, dir } = cutLine(op, cfg, op.zone);
       const plus = [];
       const minus = [];
+      const length = Math.hypot(dir[0], dir[1]);
+      const mirrored = dir[0] < -1e-9 || (Math.abs(dir[0]) <= 1e-9 && dir[1] < 0);
       for (const i of members(op.body, op.zone)) {
-        const side = cross(dir, [cfg[i][0] - point[0], cfg[i][1] - point[1]]);
+        let side = cross(dir, [cfg[i][0] - point[0], cfg[i][1] - point[1]]);
+        if (Math.abs(side) <= 1e-9 * Math.max(length, 1)) side = mirrored ? -1 : 1;
         (side > 0 ? plus : minus).push(i);
       }
       return [{ members: plus, sign: 1 }, { members: minus, sign: -1 }];
@@ -512,6 +594,19 @@
     function bodyPoses(state, ops, bottom) {
       const base = shear(state, 0);
       const poses = {};
+      const top = state.offsets?.canopy ?? [0, 0, 0];
+      poses.canopy = { position: [origin[0] + top[0], origin[1] + top[1], origin[2] + top[2]], yaw: canopyYaw(ops) };
+      if (config.singleRiser) {
+        const ring = stems.flatMap((stem, i) => (stem.anchor[0] || stem.anchor[1] ? [i] : []));
+        const center = mean(bottom, ring);
+        const first = ring[0];
+        const yaw = Math.atan2(bottom[first][1] - center[1], bottom[first][0] - center[0]) - Math.atan2(stems[first].anchor[1], stems[first].anchor[0]);
+        const pose = { position: [center[0] + base[0], base[1] - config.linkHeight, center[1] + base[2]], yaw };
+        poses.rig = pose;
+        poses.left = pose;
+        poses.right = pose;
+        return poses;
+      }
       for (const riser of ['left', 'right']) {
         const front = stems.flatMap((stem, i) => stem.riser === riser && stem.link === 'front' ? [i] : []);
         const rear = stems.flatMap((stem, i) => stem.riser === riser && stem.link === 'rear' && stem.group !== 'brake' ? [i] : []);
@@ -525,8 +620,6 @@
       const l = poses.left.position;
       const r = poses.right.position;
       poses.rig = { position: [(l[0] + r[0]) / 2, l[1], (l[2] + r[2]) / 2], yaw: Math.atan2(r[2] - l[2], r[0] - l[0]) };
-      const top = state.offsets?.canopy ?? [0, 0, 0];
-      poses.canopy = { position: [origin[0] + top[0], origin[1] + top[1], origin[2] + top[2]], yaw: canopyYaw(ops) };
       return poses;
     }
 
@@ -1176,25 +1269,15 @@
       3: 'Nightmare',
     };
 
-    function mirroredPairs(zone) {
-      const front = zone === 'lower' ? 'AB' : 'A';
-      const rear = zone === 'lower' ? 'CD' : 'D';
-      const pairs = [[['L-' + front + '1', 'R-' + front + '1'], ['L-' + rear + '1', 'R-' + rear + '1']]];
-      for (const side of ['L-', 'R-']) {
-        for (let i = 1; i < 4; i++) {
-          pairs.push([[side + front + i, side + front + (i + 1)], [side + rear + i, side + rear + (i + 1)]]);
-        }
-      }
-      return pairs;
-    }
+    const lineZones = config.cascades === false ? ['lower'] : ['lower', 'upper'];
 
     function randomRequest(state, random, level = 3) {
       const pick = list => list[Math.floor(random() * list.length)];
       if (level < 3) {
         const object = pick(['canopy', 'risers']);
         if (level === 2 && random() < 0.5) {
-          const zone = pick(['lower', 'upper']);
-          const [front, rear] = pick(mirroredPairs(zone));
+          const zone = pick(lineZones);
+          const [front, rear] = pick(config.mirroredPairs(zone));
           const range = lineRange(zone);
           const t = range.min + random() * (range.max - range.min);
           const [entry, exit] = random() < 0.5 ? [front, rear] : [rear, front];
@@ -1207,7 +1290,7 @@
       const kind = random();
       if (kind < 0.25) return { kind: 'twist', object, halfTurns: pick([-2, -1, 1, 2]) };
       if (kind < 0.5) return { kind: 'flip', object, axis: pick(['x', 'z']), turns: pick([-1, 1]) };
-      const zone = pick(['lower', 'upper']);
+      const zone = pick(lineZones);
       const body = motionBody(state, object);
       const pool = strands[zone].filter(line => isWhole(body) || line.riser === body).map(line => line.id);
       const range = lineRange(zone);
@@ -1281,14 +1364,14 @@
     }
 
     return {
-      config, canopyFrame, stems, leaves, groups: config.groups, zones: ZONES, forkT: T_FORK,
+      config, canopyFrame, lineZones, stems, leaves, groups: config.groups, zones: ZONES, forkT: T_FORK,
       canopyPoint, initialState, motionBody, zoneOf, strand, lineRange, twistPreview,
       addTwist, addFlip, addPass, validatePass, passCut, evaluate, sectionAt, windings, measure, describe, validState,
       simplify, tidy, randomTangle, actionGuide, levels: LEVELS,
     };
   }
 
-  const api = { TAU, canopyPoint, horizon150, createModel };
+  const api = { TAU, canopyPoint, horizon150, davinciComma110, canopies, createModel };
   global.UntanglerTopology = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
