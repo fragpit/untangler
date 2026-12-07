@@ -771,8 +771,7 @@
   canvas.addEventListener('contextmenu', event => event.preventDefault());
   canvas.addEventListener('wheel', event => {
     event.preventDefault();
-    const point = { x: event.offsetX - canvas.clientWidth / 2, y: event.offsetY - canvas.clientHeight / 2 };
-    scene.changeZoom(Math.exp(-event.deltaY * 0.0013), point);
+    scene.changeZoom(Math.exp(-event.deltaY * 0.0013));
   }, { passive: false });
 
   canvas.addEventListener('pointerdown', event => {

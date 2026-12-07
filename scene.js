@@ -589,12 +589,11 @@ function createUntanglerScene(host, model) {
     render();
   }
 
-  function changeZoom(amount, point = null) {
-    const before = point && screenOffset(point.x, point.y);
+  function changeZoom(amount) {
+    const before = zoom;
     zoom = clamp(zoom * amount, 0.42, 4.5);
-    render();
-    if (!before) return;
-    target.add(before.sub(screenOffset(point.x, point.y)));
+    const center = systemCenter();
+    target.copy(center).add(target.clone().sub(center).multiplyScalar(before / zoom));
     render();
   }
 
