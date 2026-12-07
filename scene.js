@@ -2,8 +2,8 @@ function createUntanglerScene(host, model) {
   const {
     AmbientLight, BoxGeometry, BufferGeometry, CatmullRomCurve3, Color, ConeGeometry,
     DirectionalLight, DoubleSide, GridHelper, Group, HemisphereLight,
-    Line, LineBasicMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial,
-    OrthographicCamera, Raycaster, Scene, SphereGeometry, Spherical, TorusGeometry,
+    Line, LineBasicMaterial, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial,
+    OrthographicCamera, Quaternion, Raycaster, Scene, SphereGeometry, Spherical, TorusGeometry,
     TubeGeometry, Vector2, Vector3, WebGLRenderer,
   } = THREE;
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
@@ -16,10 +16,10 @@ function createUntanglerScene(host, model) {
   host.prepend(renderer.domElement);
 
   const scene = new Scene();
-  scene.add(new HemisphereLight(0xf6f7ff, 0x748391, 2.15));
+  scene.add(new HemisphereLight(0xf6f7ff, 0x748391, 1.45));
   scene.add(new AmbientLight(0xffffff, 0.35));
-  const sun = new DirectionalLight(0xffedda, 2.4);
-  sun.position.set(-3, 8, 5);
+  const sun = new DirectionalLight(0xffedda, 2.9);
+  sun.position.set(-7, 7, 4);
   scene.add(sun);
   const fill = new DirectionalLight(0xb5d9ff, 0.85);
   fill.position.set(4, 1, -4);
@@ -32,36 +32,132 @@ function createUntanglerScene(host, model) {
   scene.add(floor);
 
   const camera = new OrthographicCamera(-7, 7, 7, -7, 0.1, 100);
-  const homeTarget = new Vector3(0, 0.1, 0);
+  const homePoses = model.evaluate(model.initialState(true)).poses;
+  const centerShift = new Vector3(0, -0.1, 0);
+  const midpoint = list => toVector(list.canopy.position).add(toVector(list.rig.position)).multiplyScalar(0.5).add(centerShift);
+  const homeTarget = midpoint(homePoses);
   const target = homeTarget.clone();
-  const rotation = new Spherical(25, 1.00, 0.33);
+  const homeSpan = toVector(homePoses.canopy.position).distanceTo(toVector(homePoses.rig.position));
+  const frameSize = homeSpan * 1.016;
+  const lookMatrix = new Matrix4();
+  let framed = false;
+  const homeRotation = new Spherical(25, 1.6, 0.9);
+  const rotation = homeRotation.clone();
   let zoom = 1;
   let framingAspect = null;
-  let canopySpread = 1;
   const ray = new Raycaster();
   ray.params.Line.threshold = 0.10;
   const canopy = new Group();
   const bodyMeshes = [];
+  canopy.scale.fromArray(model.canopyFrame.scale);
   scene.add(canopy);
 
-  const palette = [0xd36d36, 0xf5c391, 0x348687, 0xf4efe0, 0x348687, 0xf5c391, 0xd36d36];
-  for (let i = 0; i < 7; i++) {
-    const left = -1 + 2 * i / 7;
-    const right = left + 2 / 7;
-    function surface(color, vertex) {
-      const geometry = new THREE.PlaneGeometry(1, 1, 10, 8);
-      const mesh = new Mesh(geometry, new MeshStandardMaterial({ color, roughness: 0.9, side: DoubleSide }));
-      mesh.userData.object = 'canopy';
-      const { position, uv } = geometry.attributes;
-      for (let k = 0; k < position.count; k++) position.setXYZ(k, ...vertex(uv.getX(k), uv.getY(k)));
-      geometry.computeVertexNormals();
-      geometry.computeBoundingSphere();
-      canopy.add(mesh);
-      bodyMeshes.push(mesh);
+  const fabric = {
+    white: new Color(0xe4e9ef), blue: new Color(0x1d5fd6), sky: new Color(0x9cc6f2),
+    rib: new Color(0xd5dbe4), inside: new Color(0x223047), stabilizer: new Color(0x1b2129),
+  };
+  const ribs = 14;
+  const noseBand = 0.16;
+  const centerCell = 1 / 7;
+  const corner = { chord: 0.03, height: 0.14 };
+  const bulge = { up: 0.2, forward: 0.12 };
+  const bay = u => Math.sqrt(Math.abs(Math.sin(Math.PI * (u + 1) * ribs / 2)));
+  const thickness = (u, v) => 1.05 * (1 - 0.3 * u * u) * Math.max(0, 1 - v) ** 1.3 * (0.9 + 1.3 * v);
+  const frontHeight = u => thickness(u, corner.chord);
+  const wallTop = u => frontHeight(u) - corner.height;
+  const inletTop = u => 0.55 * frontHeight(u);
+  function upperHeight(u, v) {
+    if (v >= corner.chord) return thickness(u, v);
+    const angle = Math.acos(1 - v / corner.chord);
+    return wallTop(u) + corner.height * Math.sin(angle);
+  }
+  function upperPoint(u, sample) {
+    let v = sample.v ?? 0;
+    let h;
+    let up = 1;
+    let forward = 0;
+    let swell = 1;
+    if (sample.wall !== undefined) {
+      h = inletTop(u) + (wallTop(u) - inletTop(u)) * sample.wall;
+      up = 0;
+      forward = 1;
+    } else if (sample.angle !== undefined) {
+      v = corner.chord * (1 - Math.cos(sample.angle));
+      h = wallTop(u) + corner.height * Math.sin(sample.angle);
+      up = Math.sin(sample.angle);
+      forward = Math.cos(sample.angle);
+    } else {
+      h = thickness(u, v);
+      swell = h / frontHeight(u);
     }
-    for (const skin of [0, 1]) surface(palette[i], (x, z) => model.canopyPoint(left + (right - left) * x, z, skin));
-    for (const edge of i === 6 ? [left, right] : [left]) surface(0x496466, (skin, z) => model.canopyPoint(edge, z, skin));
-    surface(0x263c40, (x, skin) => model.canopyPoint(left + (right - left) * x, 0.12, skin));
+    const point = model.canopyPoint(u, v, 0);
+    point[1] += h + up * bulge.up * swell * bay(u);
+    point[2] += forward * bulge.forward * swell * bay(u);
+    return point;
+  }
+  function bottomPoint(u, v) {
+    const point = model.canopyPoint(u, v, 0);
+    point[1] -= 0.04 * (thickness(u, v) / frontHeight(u)) * bay(u);
+    return point;
+  }
+  function ribPoint(u, v, side) {
+    const point = model.canopyPoint(u, v, 0);
+    point[1] += upperHeight(u, v) * side;
+    return point;
+  }
+  const spanSteps = Array.from({ length: ribs * 6 + 1 }, (_, i) => -1 + 2 * i / (ribs * 6));
+  const chordSteps = (from, to, count) => Array.from({ length: count + 1 }, (_, i) => from + (to - from) * (1 - Math.cos(Math.PI * i / count)) / 2);
+  const upperPath = [
+    ...[0, 0.25, 0.5, 0.75, 1].map(wall => ({ wall })),
+    ...Array.from({ length: 8 }, (_, i) => ({ angle: (i + 1) / 8 * Math.PI / 2 })),
+    ...chordSteps(corner.chord, noseBand, 6).slice(1).map(v => ({ v })),
+    ...chordSteps(noseBand, 1, 26).slice(1).map(v => ({ v })),
+  ];
+
+  function fabricMesh(rows, columns, vertex, color) {
+    const positions = [];
+    const colors = [];
+    const index = [];
+    rows.forEach((a, i) => columns.forEach((b, j) => {
+      positions.push(...vertex(a, b));
+      const tone = color(a, b);
+      colors.push(tone.r, tone.g, tone.b);
+      if (i && j) {
+        const k = i * columns.length + j;
+        index.push(k - columns.length - 1, k - 1, k - columns.length, k - columns.length, k - 1, k);
+      }
+    }));
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geometry.setIndex(index);
+    geometry.computeVertexNormals();
+    geometry.computeBoundingSphere();
+    const mesh = new Mesh(geometry, new MeshStandardMaterial({ vertexColors: true, roughness: 0.68, side: DoubleSide }));
+    mesh.userData.object = 'canopy';
+    canopy.add(mesh);
+    bodyMeshes.push(mesh);
+  }
+
+  const inCenter = u => Math.abs(u) < centerCell - 1e-6;
+  fabricMesh(spanSteps, upperPath, upperPoint,
+    (u, sample) => (sample.v === undefined || sample.v < noseBand || inCenter(u) ? fabric.blue : fabric.white));
+  fabricMesh(spanSteps, chordSteps(0, 1, 32), bottomPoint,
+    (u, v) => (inCenter(u) ? fabric.blue : fabric.white.clone().lerp(fabric.sky, Math.max(0, 1 - v / 0.35))));
+  const ribChord = [...chordSteps(0, corner.chord, 6), ...chordSteps(corner.chord, 1, 24).slice(1)];
+  const span = [0, 1];
+  for (let k = 0; k <= ribs; k++) {
+    const u = -1 + 2 * k / ribs;
+    const tip = k === 0 || k === ribs;
+    fabricMesh(ribChord, span, (v, side) => ribPoint(u, v, side), () => (tip ? fabric.white : fabric.rib));
+  }
+  fabricMesh(spanSteps, span, (u, side) => ribPoint(u, 0.025, side), () => fabric.inside);
+  for (const side of [-1, 1]) {
+    fabricMesh(chordSteps(0.3, 0.8, 12), span, (v, drop) => {
+      const point = model.canopyPoint(side, v, 0);
+      point[1] -= drop * 0.26 * Math.sin(Math.PI * (v - 0.3) / 0.5);
+      return point;
+    }, () => fabric.stabilizer);
   }
 
   function makeRiser(key, side) {
@@ -258,6 +354,10 @@ function createUntanglerScene(host, model) {
     connected = isConnected;
     poses = evaluation.poses;
     marks = evaluation.marks ?? [];
+    if (!framed) {
+      frameSystem();
+      framed = true;
+    }
     while (opBadges.length < marks.length) {
       const badge = document.createElement('span');
       badge.className = 'op-badge';
@@ -348,8 +448,7 @@ function createUntanglerScene(host, model) {
   }
 
   function setCanopyScale(scale) {
-    canopy.scale.set(scale, 1, scale);
-    canopySpread = scale;
+    canopy.scale.fromArray(scale);
     render();
   }
 
@@ -389,10 +488,10 @@ function createUntanglerScene(host, model) {
   function render() {
     const { width, height } = host.getBoundingClientRect();
     if (!width || !height) return;
-    const bounds = 6.2 / zoom;
+    const bounds = frameSize / zoom;
     const frameHeight = framingAspect ? Math.min(height, width / framingAspect) : height;
     const frameWidth = framingAspect ? frameHeight * framingAspect : width;
-    const scale = Math.max(bounds / frameHeight, bounds * 0.92 * canopySpread / frameWidth);
+    const scale = Math.max(bounds / frameHeight, bounds * 0.92 / frameWidth);
     camera.left = -width * scale;
     camera.right = -camera.left;
     camera.top = height * scale;
@@ -441,18 +540,35 @@ function createUntanglerScene(host, model) {
     render();
   }
 
+  function systemCenter() {
+    return poses ? midpoint(poses) : homeTarget.clone();
+  }
+
+  function frameSystem() {
+    target.copy(systemCenter());
+    const span = poses ? toVector(poses.canopy.position).distanceTo(toVector(poses.rig.position)) : homeSpan;
+    zoom = clamp(homeSpan / span, 0.42, 1);
+  }
+
+  function orientation(spherical) {
+    const eye = new Vector3().setFromSpherical(spherical);
+    return new Quaternion().setFromRotationMatrix(lookMatrix.lookAt(eye, new Vector3(), camera.up));
+  }
+
   function setView(view) {
-    target.copy(homeTarget);
-    zoom = 1;
+    frameSystem();
     if (view === 'top') rotation.set(25, 0.015, 0);
     else if (view === 'front') rotation.set(25, Math.PI / 2, 0);
-    else rotation.set(25, 1.00, 0.33);
+    else rotation.copy(homeRotation);
     render();
   }
 
   function orbit(dx, dy) {
+    const pivot = systemCenter();
+    const before = orientation(rotation).invert();
     rotation.theta -= dx * 0.009;
     rotation.phi = clamp(rotation.phi - dy * 0.009, 0.015, Math.PI - 0.015);
+    target.sub(pivot).applyQuaternion(before).applyQuaternion(orientation(rotation)).add(pivot);
     render();
   }
 
@@ -473,8 +589,12 @@ function createUntanglerScene(host, model) {
     render();
   }
 
-  function changeZoom(amount) {
+  function changeZoom(amount, point = null) {
+    const before = point && screenOffset(point.x, point.y);
     zoom = clamp(zoom * amount, 0.42, 4.5);
+    render();
+    if (!before) return;
+    target.add(before.sub(screenOffset(point.x, point.y)));
     render();
   }
 

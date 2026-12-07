@@ -84,22 +84,66 @@ test('geometry winds every pair exactly as the operations say, for random sequen
   }
 });
 
-test('a wider canopy spreads the lines without changing how they wind', () => {
-  for (const canopyScale of [1.15, 1.6]) {
-    const wide = createModel({ ...horizon150(), canopyScale });
+test('stretching the canopy front to back spreads the rows without changing how they wind', () => {
+  const origin = model.canopyFrame.origin;
+  for (const chordScale of [1.3, 1.6]) {
+    const wide = createModel({ ...horizon150(), chordScale });
     const check = oracleFor(wide);
+    assert.deepEqual(wide.canopyFrame.scale, [1.6, 1.6, 1.6 * 1.36 * chordScale]);
     for (const leaf of wide.leaves) {
       const narrow = model.leaves.find(line => line.id === leaf.id);
-      assert.ok(Math.abs(leaf.top[0] - canopyScale * narrow.top[0]) < 1e-9, leaf.id);
-      assert.ok(Math.abs(leaf.top[2] - canopyScale * narrow.top[2]) < 1e-9, leaf.id);
+      assert.equal(leaf.top[0], narrow.top[0], leaf.id);
       assert.equal(leaf.top[1], narrow.top[1], leaf.id);
+      assert.ok(Math.abs(leaf.top[2] - origin[2] - chordScale * (narrow.top[2] - origin[2])) < 1e-9, leaf.id);
     }
     let seed = 11;
     const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     for (let run = 0; run < 40; run++) {
       const state = randomSequence(wide, random);
-      check(state, `scale ${canopyScale} run ${run} ` + state.ops.map(wide.describe).join(', '));
+      check(state, `chord ${chordScale} run ${run} ` + state.ops.map(wide.describe).join(', '));
     }
+  }
+});
+
+test('the canopy and its lines are scaled about the riser links, the rig keeps its size', () => {
+  const small = createModel({ ...horizon150(), canopyScale: 1 });
+  const link = horizon150().riserPose.left[1] + horizon150().linkHeight;
+  for (const leaf of model.leaves) {
+    const top = small.leaves.find(line => line.id === leaf.id).top;
+    assert.ok(Math.abs(leaf.top[0] - 1.6 * top[0]) < 1e-9, leaf.id);
+    assert.ok(Math.abs(leaf.top[1] - link - 1.6 * (top[1] - link)) < 1e-9, leaf.id);
+    assert.ok(Math.abs(leaf.top[2] - 1.6 * top[2]) < 1e-9, leaf.id);
+  }
+  assert.deepEqual(model.stems.map(stem => stem.anchor), small.stems.map(stem => stem.anchor));
+  const poses = [model, small].map(item => item.evaluate(item.initialState(true)).poses);
+  assert.deepEqual(poses[0].left.position, poses[1].left.position);
+});
+
+test('the lower brake line bows away from the other lower lines and keeps its ends', () => {
+  const plain = horizon150();
+  plain.stems = plain.stems.map(({ bow, ...stem }) => stem);
+  const straight = createModel(plain);
+  const gap = (item, t) => {
+    const { cfg } = item.sectionAt(item.initialState(true), 'lower', t);
+    const brake = item.stems.findIndex(stem => stem.id === 'L-LBR');
+    return Math.min(...cfg.flatMap((p, i) => i === brake ? [] : [Math.hypot(p[0] - cfg[brake][0], p[1] - cfg[brake][1])]));
+  };
+  const middle = model.forkT / 2;
+  assert.ok(gap(model, middle) > gap(straight, middle) + 0.1, `${gap(model, middle)} vs ${gap(straight, middle)}`);
+  const brake = model.stems.find(stem => stem.id === 'L-LBR');
+  assert.deepEqual(brake.fork, straight.stems.find(stem => stem.id === 'L-LBR').fork);
+});
+
+test('twists of line groups stay apart across a twist of the whole body and join once it is undone', () => {
+  for (const [direction, after] of [[-1, ['Rig flip forward 720° (= canopy back)']], [1, []]]) {
+    const state = model.initialState(true);
+    model.addTwist(state, 'canopy', 2);
+    model.addFlip(state, 'risers', 'x', 1);
+    model.addFlip(state, 'canopy', 'x', direction);
+    assert.equal(state.ops.length, 3, state.ops.map(model.describe).join(' | '));
+    assertOracle(state, 'apart ' + direction);
+    model.addTwist(state, 'canopy', -2);
+    assert.deepEqual(state.ops.map(model.describe), after);
   }
 });
 

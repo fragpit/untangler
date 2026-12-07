@@ -1,12 +1,12 @@
 (() => {
   const topology = UntanglerTopology;
-  const sizeKey = 'untangler.canopyScale';
-  let canopyScale = 1.15;
+  const spacingKey = 'untangler.rowSpacing.v2';
+  let chordScale = 1;
   try {
-    const saved = Number(localStorage.getItem(sizeKey));
-    if (saved >= 1 && saved <= 1.6) canopyScale = saved;
+    const saved = Number(localStorage.getItem(spacingKey));
+    if (saved >= 1 && saved <= 1.6) chordScale = saved;
   } catch {}
-  let model = topology.createModel({ ...topology.horizon150(), canopyScale });
+  let model = topology.createModel({ ...topology.horizon150(), chordScale });
   const byId = (id) => document.getElementById(id);
   const viewport = byId('viewport');
   const objectButtons = [...document.querySelectorAll('[data-object]')];
@@ -58,7 +58,7 @@
 
   try {
     scene = createUntanglerScene(viewport, model);
-    scene.setCanopyScale(canopyScale);
+    scene.setCanopyScale(model.canopyFrame.scale);
   } catch (error) {
     console.error(error);
     const feedback = byId('viewport-error');
@@ -468,20 +468,20 @@
   viewButtons.forEach(button => button.addEventListener('click', () => chooseView(button.dataset.view)));
   selects.forEach((select, index) => select.addEventListener('change', () => setGap(index, select.value)));
   location.addEventListener('input', updateControls);
-  const sizeInput = byId('canopy-size');
-  const sizeValue = byId('canopy-size-value');
-  sizeInput.value = Math.round(canopyScale * 100);
-  sizeValue.value = sizeInput.value + '%';
-  sizeInput.addEventListener('input', () => {
-    canopyScale = Number(sizeInput.value) / 100;
-    sizeValue.value = sizeInput.value + '%';
-    model = topology.createModel({ ...topology.horizon150(), canopyScale });
-    scene.setCanopyScale(canopyScale);
+  const spacingInput = byId('row-spacing');
+  const spacingValue = byId('row-spacing-value');
+  spacingInput.value = Math.round(chordScale * 100);
+  spacingValue.value = spacingInput.value + '%';
+  spacingInput.addEventListener('input', () => {
+    chordScale = Number(spacingInput.value) / 100;
+    spacingValue.value = spacingInput.value + '%';
+    model = topology.createModel({ ...topology.horizon150(), chordScale });
+    scene.setCanopyScale(model.canopyFrame.scale);
     show();
     updateControls();
   });
-  sizeInput.addEventListener('change', () => {
-    try { localStorage.setItem(sizeKey, String(canopyScale)); } catch {}
+  spacingInput.addEventListener('change', () => {
+    try { localStorage.setItem(spacingKey, String(chordScale)); } catch {}
   });
   reverseBox.addEventListener('change', updateControls);
   passModeButtons.forEach(button => button.addEventListener('click', () => choosePassMode(button.dataset.passMode)));
@@ -655,9 +655,9 @@
     scene.setCut(null);
     choosePassMode('gaps');
     syncGaps();
-    chooseView('iso');
     chooseMode('direct');
     refresh();
+    chooseView('iso');
     save();
   });
 
@@ -771,7 +771,8 @@
   canvas.addEventListener('contextmenu', event => event.preventDefault());
   canvas.addEventListener('wheel', event => {
     event.preventDefault();
-    scene.changeZoom(Math.exp(-event.deltaY * 0.0013));
+    const point = { x: event.offsetX - canvas.clientWidth / 2, y: event.offsetY - canvas.clientHeight / 2 };
+    scene.changeZoom(Math.exp(-event.deltaY * 0.0013), point);
   }, { passive: false });
 
   canvas.addEventListener('pointerdown', event => {

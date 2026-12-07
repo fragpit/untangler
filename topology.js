@@ -56,12 +56,12 @@
         }
         leaves.push({ id: prefix + 'UBR' + (i + 1), stem: prefix + 'LBR', riser, group: 'brake', u: side * (7 - i) / 7, v: 1 });
       }
-      stems.push({ id: prefix + 'LBR', riser, link: 'rear', group: 'brake', anchor: [side * riserX, -linkZ - 0.09] });
+      stems.push({ id: prefix + 'LBR', riser, link: 'rear', group: 'brake', anchor: [side * riserX, -linkZ - 0.09], bow: [0, -0.22] });
     }
     return {
       id: 'horizon150', groups, stems, leaves,
       riserPose: { left: [-riserX, -2.85, 0], right: [riserX, -2.85, 0] },
-      linkHeight: 0.27, canopyOrigin: [0, 3.25, 0],
+      linkHeight: 0.27, canopyOrigin: [0, 3.25, 0], canopyScale: 1.6, canopyChord: 1.36,
     };
   }
 
@@ -74,11 +74,13 @@
     const strands = { lower: stems, upper: leaves };
     const indexOf = { lower: stemIndex, upper: leafIndex };
     const linkY = config.riserPose.left[1] + config.linkHeight;
-    const origin = config.canopyOrigin;
-    const canopyScale = config.canopyScale ?? 1;
+    const size = config.canopyScale ?? 1;
+    const base = config.canopyOrigin;
+    const origin = [base[0], linkY + (base[1] - linkY) * size, base[2]];
+    const canopyFrame = { origin, scale: [size, size, size * (config.canopyChord ?? 1) * (config.chordScale ?? 1)] };
     for (const leaf of leaves) {
       const point = canopyPoint(leaf.u, leaf.v);
-      leaf.top = [point[0] * canopyScale + origin[0], point[1] + origin[1], point[2] * canopyScale + origin[2]];
+      leaf.top = point.map((value, k) => value * canopyFrame.scale[k] + origin[k]);
       leaf.stemIndex = stemIndex.get(leaf.stem);
       stems[leaf.stemIndex].leaves.push(leaf.id);
     }
@@ -109,7 +111,11 @@
     function straight(zone, t) {
       if (zone === 'lower') {
         const f = t / T_FORK;
-        return stems.map(stem => [lerp(stem.anchor[0], stem.fork[0], f), lerp(stem.anchor[1], stem.fork[1], f)]);
+        return stems.map(stem => {
+          const bow = stem.bow ?? [0, 0];
+          const lift = Math.sin(Math.PI * f);
+          return [lerp(stem.anchor[0], stem.fork[0], f) + bow[0] * lift, lerp(stem.anchor[1], stem.fork[1], f) + bow[1] * lift];
+        });
       }
       const y = yAt(t);
       return leaves.map(leaf => {
@@ -646,7 +652,7 @@
       const factors = op.kind === 'block'
         ? [{ set: [...op.set].sort(), value: 2 * op.turns, half: false }]
         : op.kind === 'twist'
-        ? [{ set: leafSet(op.zone, members(op.body, op.zone)), value: (op.body === 'canopy' ? 1 : -1) * op.halfTurns, half: op.halfTurns % 2 !== 0 }]
+        ? [{ set: leafSet(op.zone, members(op.body, op.zone)), value: (op.body === 'canopy' ? 1 : -1) * op.halfTurns, half: op.halfTurns % 2 !== 0, turn: true }]
         : op.clusters.map(cluster => ({ set: leafSet(op.zone, cluster.members), value: 2 * cluster.sign * op.turns, half: false }));
       return factors
         .map(factor => ({ ...factor, key: factor.set.join(',') }))
@@ -670,8 +676,18 @@
       return false;
     }
 
-    function signaturesCommute(a, b) {
-      return a.every(x => b.every(y => factorsCommute(x, y)));
+    function encloses(outer, inner) {
+      const inside = new Set(outer.set);
+      return outer.set.length > inner.set.length && inner.set.every(id => inside.has(id));
+    }
+
+    function canPass(moving, obstacle) {
+      if (obstacle.turn && encloses(obstacle, moving)) return false;
+      return factorsCommute(moving, obstacle);
+    }
+
+    function signaturesCommute(moving, obstacle) {
+      return moving.every(x => obstacle.every(y => canPass(x, y)));
     }
 
     function sameKeys(a, b) {
@@ -1260,7 +1276,7 @@
     }
 
     return {
-      config, canopyScale, stems, leaves, groups: config.groups, zones: ZONES, forkT: T_FORK,
+      config, canopyFrame, stems, leaves, groups: config.groups, zones: ZONES, forkT: T_FORK,
       canopyPoint, initialState, motionBody, zoneOf, strand, lineRange, twistPreview,
       addTwist, addFlip, addPass, validatePass, passCut, evaluate, sectionAt, windings, measure, describe, validState,
       simplify, tidy, randomTangle, actionGuide, levels: LEVELS,

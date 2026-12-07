@@ -124,9 +124,10 @@ h1 { font-size: clamp(30px, 3.6vw, 47px); line-height: 1.08; font-weight: 720; l
 .button.theme-toggle { flex: 0 0 34px; width: 34px; height: 34px; padding: 0; }
 .history-icon { font-size: 17px; line-height: 1; }
 
-.workbench { display: grid; grid-template-columns: minmax(0, 1fr) 315px; gap: 13px; align-items: stretch; }
+.workbench { display: grid; grid-template-columns: minmax(0, 1fr) 315px; grid-template-rows: clamp(560px, 74vh, 820px); gap: 13px; align-items: stretch; }
 .scene-card, .inspector { border-radius: 13px; overflow: hidden; }
-.scene-card { display: flex; flex-direction: column; min-width: 0; min-height: clamp(560px, 74vh, 820px); background: var(--scene-base); border: 1px solid var(--scene-border); }
+.scene-card { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--scene-base); border: 1px solid var(--scene-border); }
+.inspector { min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .workbench:is(:fullscreen, .is-expanded) {
   width: 100%; height: 100%; padding: 10px; background: var(--page);
   grid-template-rows: minmax(0, 1fr);
@@ -290,9 +291,9 @@ select {
   .workspace { padding-top: 15px; }
   .header-inner { min-height: 53px; gap: 10px; }
   .header-description, .header-divider { display: none; }
-  .workbench { grid-template-columns: 1fr; }
+  .workbench { grid-template-columns: 1fr; grid-template-rows: min(78vh, 530px) auto; }
   .workbench:is(:fullscreen, .is-expanded) { grid-template-rows: minmax(0, 1fr) min(42%, 360px); }
-  .scene-card { min-height: min(78vh, 530px); }
+  .inspector { overflow: visible; }
   .workspace-heading { margin-bottom: 12px; }
   .inspector { display: grid; grid-template-columns: 1fr 1fr; }
   .inspector-section + .inspector-section { border-top: 0; border-left: 1px solid var(--rule); }
@@ -308,8 +309,8 @@ select {
 
 .maneuver { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 5px; margin-top: 6px; }
 .maneuver span { font-size: 12px; font-weight: 640; }
-.canopy-size { display: grid; grid-template-columns: auto minmax(0, 1fr) 38px; align-items: center; gap: 8px; margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--rule); }
-.canopy-size span { font-size: 12px; font-weight: 640; }
+.row-spacing { display: grid; grid-template-columns: auto minmax(0, 1fr) 38px; align-items: center; gap: 8px; margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--rule); }
+.row-spacing span { font-size: 12px; font-weight: 640; }
 .maneuver .button { justify-content: center; min-width: 54px; }
 
 .dialog {
