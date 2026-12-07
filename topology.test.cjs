@@ -119,19 +119,33 @@ test('the canopy and its lines are scaled about the riser links, the rig keeps i
   assert.deepEqual(poses[0].left.position, poses[1].left.position);
 });
 
-test('the lower brake line bows away from the other lower lines and keeps its ends', () => {
+test('the brake lines run behind the rear lines and bend to the toggle near the riser', () => {
   const plain = horizon150();
-  plain.stems = plain.stems.map(({ bow, ...stem }) => stem);
+  plain.stems = plain.stems.map(({ forkBack, bend, ...stem }) => stem);
   const straight = createModel(plain);
   const gap = (item, t) => {
     const { cfg } = item.sectionAt(item.initialState(true), 'lower', t);
     const brake = item.stems.findIndex(stem => stem.id === 'L-LBR');
     return Math.min(...cfg.flatMap((p, i) => i === brake ? [] : [Math.hypot(p[0] - cfg[brake][0], p[1] - cfg[brake][1])]));
   };
-  const middle = model.forkT / 2;
-  assert.ok(gap(model, middle) > gap(straight, middle) + 0.1, `${gap(model, middle)} vs ${gap(straight, middle)}`);
-  const brake = model.stems.find(stem => stem.id === 'L-LBR');
-  assert.deepEqual(brake.fork, straight.stems.find(stem => stem.id === 'L-LBR').fork);
+  for (const t of [model.forkT / 4, model.forkT / 2, model.forkT * 0.9]) {
+    assert.ok(gap(model, t) > gap(straight, t) + 0.1, `${t}: ${gap(model, t)} vs ${gap(straight, t)}`);
+  }
+  const fork = id => model.stems.find(stem => stem.id === id).fork;
+  const brake = fork('L-LBR');
+  assert.ok(brake[1] < straight.stems.find(stem => stem.id === 'L-LBR').fork[1] - 0.5);
+  for (const id of ['L-CD1', 'L-CD2', 'L-CD3', 'L-CD4']) assert.ok(brake[1] < fork(id)[1] - 1, id);
+  assert.deepEqual(model.stems.find(stem => stem.id === 'L-LBR').anchor, straight.stems.find(stem => stem.id === 'L-LBR').anchor);
+  for (const zone of ['lower', 'upper']) {
+    const state = model.initialState(true);
+    if (zone === 'upper') model.addPass(state, { object: 'canopy', entry: ['L-A1', 'R-A4'], exit: ['R-D1', 'L-C3'], t: 0.6 });
+    model.addFlip(state, 'canopy', 'z', 1);
+    const op = model.evaluate(state).ops.find(item => item.kind === 'flip');
+    assert.equal(op.zone, zone);
+    const lines = zone === 'lower' ? model.stems : model.leaves;
+    const sides = op.clusters.map(cluster => new Set(cluster.members.map(i => lines[i].link ?? (/^[LR]-[AB]/.test(lines[i].id) ? 'front' : 'rear'))));
+    assert.deepEqual(sides.map(side => [...side].sort()), [['front'], ['rear']], zone);
+  }
 });
 
 test('twists of line groups stay apart across a twist of the whole body and join once it is undone', () => {

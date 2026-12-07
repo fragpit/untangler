@@ -35,7 +35,7 @@
       B: { label: 'B lines', color: '--line-b' },
       C: { label: 'C lines', color: '--line-c' },
       D: { label: 'D lines', color: '--line-d' },
-      brake: { label: 'Brake lines', color: '--line-brake' },
+      brake: { label: 'Brake lines', color: '--line-brake', control: true },
     };
     const riserX = 0.95;
     const linkZ = 0.16;
@@ -56,7 +56,7 @@
         }
         leaves.push({ id: prefix + 'UBR' + (i + 1), stem: prefix + 'LBR', riser, group: 'brake', u: side * (7 - i) / 7, v: 1 });
       }
-      stems.push({ id: prefix + 'LBR', riser, link: 'rear', group: 'brake', anchor: [side * riserX, -linkZ - 0.09], bow: [0, -0.22] });
+      stems.push({ id: prefix + 'LBR', riser, link: 'rear', group: 'brake', anchor: [side * riserX, -linkZ - 0.09], forkBack: 0.5, bend: 3 });
     }
     return {
       id: 'horizon150', groups, stems, leaves,
@@ -92,6 +92,7 @@
       const mean = [0, 1, 2].map(k => tops.reduce((sum, top) => sum + top[k], 0) / tops.length);
       const k = (yFork - linkY) / (mean[1] - linkY);
       stem.fork = [lerp(stem.anchor[0], mean[0], k), lerp(stem.anchor[1], mean[2], k)];
+      if (stem.forkBack) stem.fork[1] = lerp(stem.fork[1], mean[2], stem.forkBack);
     }
 
     const memberCache = new Map();
@@ -107,14 +108,18 @@
       return memberCache.get(key);
     }
     const isWhole = body => body === 'canopy' || body === 'rig';
+    const controlGroups = new Set(Object.entries(config.groups).filter(([, group]) => group.control).map(([key]) => key));
+    const loadBearing = (zone, list) => {
+      const rows = list.filter(i => !controlGroups.has(strands[zone][i].group));
+      return rows.length ? rows : list;
+    };
 
     function straight(zone, t) {
       if (zone === 'lower') {
         const f = t / T_FORK;
         return stems.map(stem => {
-          const bow = stem.bow ?? [0, 0];
-          const lift = Math.sin(Math.PI * f);
-          return [lerp(stem.anchor[0], stem.fork[0], f) + bow[0] * lift, lerp(stem.anchor[1], stem.fork[1], f) + bow[1] * lift];
+          const g = stem.bend ? 1 - (1 - f) ** stem.bend : f;
+          return [lerp(stem.anchor[0], stem.fork[0], g), lerp(stem.anchor[1], stem.fork[1], g)];
         });
       }
       const y = yAt(t);
@@ -374,7 +379,7 @@
         return { point, dir: [ca[1] - cb[1], -(ca[0] - cb[0])] };
       }
       if (op.kind === 'flip') {
-        const point = bboxCenter(cfg, members(op.body, zone));
+        const point = bboxCenter(cfg, loadBearing(zone, members(op.body, zone)));
         const side = op.body === 'canopy' ? -1 : 1;
         return { point, dir: op.axis === 'x' ? [0, side] : [-side, 0] };
       }
