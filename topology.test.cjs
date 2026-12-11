@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { createModel, horizon150, davinciComma110, beamer3 } = require('./topology.js');
+const { createModel, horizon150, davinciComma110, beamer3, blackoutPlus18 } = require('./topology.js');
 
 const model = createModel(horizon150());
 function oracleFor(model) {
@@ -226,7 +226,7 @@ test('simplifying moves half twists past other operations without changing how l
       assert.deepEqual(state.ops.map(op => [op.kind, op.turns]), [['flip', halfTurns % 2 ? -3 : 1]]);
     });
   }
-  for (const config of [horizon150(), davinciComma110(), beamer3()]) {
+  for (const config of [horizon150(), davinciComma110(), beamer3(), blackoutPlus18()]) {
     await t.test(`random lists for ${config.id}`, () => {
       const item = createModel(config);
       for (const seed of [3, 19, 77]) {
@@ -335,6 +335,48 @@ test('a Rogallo whose middle lines join branches from both risers winds as the o
       const state = randomSequence(beamer, random);
       assert.equal(state.connected, true);
       check(state, `beamer seed ${seed} run ${run} ` + state.ops.map(beamer.describe).join(', '));
+    }
+  }
+});
+
+test('a paraglider follows the line plan and winds its lines exactly as the operations say', () => {
+  const wing = createModel(blackoutPlus18());
+  const check = oracleFor(wing);
+  check(wing.initialState(), 'paraglider canonical');
+  assert.equal(wing.stems.length, 28);
+  assert.equal(wing.leaves.length, 58);
+  const count = (side, pattern) => wing.leaves.filter(leaf => leaf.id.startsWith(side) && pattern.test(leaf.id));
+  for (const side of ['L-', 'R-']) {
+    for (const row of 'ABCD') {
+      for (let i = 1; i <= 3; i++) assert.deepEqual(wing.stems.find(stem => stem.id === side + row + i).leaves, [side + row + 'm' + (2 * i - 1), side + row + 'm' + (2 * i)]);
+    }
+    assert.equal(count(side, /m\d$/).reduce((sum, leaf) => sum + leaf.fan.length, 0), 48, side + ' top lines of rows A-D');
+    assert.equal(count(side, /STt$/)[0].fan.length, 7, side + ' stabilo top lines');
+    assert.equal(count(side, /BrL\d$/).reduce((sum, leaf) => sum + leaf.fan.length, 0), 24, side + ' 8 middle and 16 top brake lines');
+  }
+  const twisted = wing.initialState();
+  wing.addTwist(twisted, 'canopy', 1);
+  const fans = wing.evaluate(twisted).fans;
+  for (const leaf of wing.leaves) {
+    const top = wing.evaluate(twisted).upper.get(leaf.id).at(-1);
+    assert.ok(fans.get(leaf.id).some(([from]) => Math.hypot(...from.map((value, k) => value - top[k])) < 1e-9), leaf.id + ' forks where its upper line ends');
+  }
+  const roll = upper => {
+    const flip = { kind: 'flip', body: 'canopy', axis: 'z', turns: 1, zone: 'upper', t: 0.5, end: 'top' };
+    const above = { kind: 'pass', body: 'canopy', mode: 'split', lines: ['L-Am1'], zone: 'upper', t: 0.9, turns: 1 };
+    const op = wing.evaluate({ ...wing.initialState(), ops: upper ? [above, flip] : [flip] }).ops.at(-1);
+    assert.equal(op.zone, upper ? 'upper' : 'lower');
+    const front = op.clusters.find(cluster => cluster.sign === 1).members;
+    return front.flatMap(i => (upper ? [wing.leaves[i].id] : wing.stems[i].leaves)).sort();
+  };
+  assert.deepEqual(roll(true), roll(false), 'a canopy roll splits the same lines above and below the forks');
+  assert.deepEqual(roll(false), wing.leaves.filter(leaf => /^[LR]-[AB]m/.test(leaf.id)).map(leaf => leaf.id).sort(), 'the front side holds the A and B rows');
+  for (const seed of [5, 17, 42]) {
+    let value = seed;
+    const random = () => (value = (value * 16807) % 2147483647) / 2147483647;
+    for (let run = 0; run < 30; run++) {
+      const state = randomSequence(wing, random);
+      check(state, `paraglider seed ${seed} run ${run} ` + state.ops.map(wing.describe).join(', '));
     }
   }
 });
@@ -932,7 +974,7 @@ test('the guide untangles any tangle step by step and never adds turns', () => {
   let seed = 41;
   const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const turns = state => state.ops.reduce((sum, op) => sum + Math.abs(op.halfTurns ?? op.turns), 0);
-  for (const build of [horizon150, davinciComma110, beamer3]) {
+  for (const build of [horizon150, davinciComma110, beamer3, blackoutPlus18]) {
     const item = createModel(build());
     const oracle = oracleFor(item);
     const name = item.config.id;

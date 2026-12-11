@@ -80,7 +80,7 @@
         chart: { label: 'PD line trim chart', href: 'docs/PD_Horizon_120-150_Line_Trim_Chart.pdf' },
         note: 'Training model based on the HZ-150 line trim chart. Canopy shape and cascade junction heights are schematic.',
       },
-      riserPose: { left: [-riserX, -2.85, 0], right: [riserX, -2.85, 0] },
+      harness: 'skydive', riserPose: { left: [-riserX, -2.85, 0], right: [riserX, -2.85, 0] },
       linkHeight: 0.27, canopyOrigin: [0, 3.25, 0], canopyScale: 1.6, canopyChord: 1.36, rowSpacing: true,
     };
   }
@@ -221,11 +221,155 @@
     };
   }
 
+  /**
+   * Returns a point of a paraglider wing in canopy coordinates. The wing is described by its
+   * flat planform from the line plan: px runs from the leading edge to the trailing edge and
+   * py from the centre rib towards the tip, both in plan points. The flat span is bent into
+   * a circular arc; lift moves the point along the surface normal, in metres.
+   */
+  function wingPoint(shape, px, py, side, lift = 0) {
+    const d = Math.min(py, shape.tip.y) * shape.scale;
+    const angle = d / shape.radius;
+    const radius = shape.radius + lift;
+    return [
+      side * radius * Math.sin(angle) * shape.unit,
+      (radius * Math.cos(angle) - shape.radius) * shape.unit,
+      (shape.chordRef - px) * shape.scale * shape.unit,
+    ];
+  }
+
+  /** Returns the leading and trailing edge of a paraglider planform at a plan position. */
+  function wingChord(shape, py) {
+    const ribs = [...shape.ribs, shape.tip];
+    const y = clamp(py, 0, shape.tip.y);
+    let k = 1;
+    while (k < ribs.length - 1 && ribs[k].y < y) k++;
+    const f = (y - ribs[k - 1].y) / (ribs[k].y - ribs[k - 1].y);
+    return { le: lerp(ribs[k - 1].le, ribs[k].le, f), te: lerp(ribs[k - 1].te, ribs[k].te, f) };
+  }
+
+  /**
+   * Describes the U-Turn Blackout Plus 18 acro paraglider from the Linecode-Info plan in its
+   * manual. Each riser carries three main lines per row A-D, a stabilo line and a main brake
+   * line. Every A-D main line forks into two middle lines, each middle line into two top
+   * lines; the brake line forks three times. Upper lines are the lines that start at the first
+   * fork, and their own forks near the canopy are drawn as part of them. Attachment points
+   * follow the plan; the arc, the profile and the forks are schematic. The swept tips put the
+   * outer B attachments behind mid chord, so the forks are moved towards the line of their row
+   * at the centre: a canopy roll then splits the front rows from the rear rows the same way at
+   * any height. The stabilo is the last section past rib 25, thinning out along the arc, with
+   * its lines on the edge of the flat plan.
+   */
+  function blackoutPlus18() {
+    const unit = 3.36;
+    const ribYs = [122.5, 152.4, 182.2, 211.9, 241.5, 270.8, 300.0, 328.9, 357.3, 385.4, 413.0, 440.3, 467.2,
+      493.7, 519.6, 545.0, 569.8, 594.0, 617.4, 640.0, 661.6, 682.1, 701.1, 718.5, 733.6];
+    const ribLe = [113.4, 113.4, 113.5, 114.3, 115.3, 116.6, 118.1, 119.9, 122.0, 124.5, 127.3, 130.4, 134.0,
+      138.3, 143.4, 149.2, 155.7, 163.2, 171.3, 180.3, 190.2, 201.2, 213.5, 227.3, 242.8];
+    const ribTe = [384.5, 384.5, 384.0, 383.3, 382.3, 381.3, 380.0, 378.4, 376.7, 374.8, 372.6, 370.2, 367.6,
+      364.7, 361.6, 358.3, 354.7, 350.9, 346.8, 342.6, 338.2, 333.7, 329.3, 324.9, 320.9];
+    const centre = ribYs[0];
+    const scale = 2.232 / (ribTe[0] - ribLe[0]);
+    const shape = {
+      unit, scale, radius: 4.8, chordRef: 238,
+      ribs: ribYs.map((y, i) => ({ y: y - centre, le: ribLe[i], te: ribTe[i] })),
+      tip: { y: 746 - centre, le: 256, te: 317 },
+    };
+    const rib = n => ribYs[n - 1] - centre;
+    const tops = {
+      A: [[137.9, 2], [137.5, 3], [140.6, 6], [141.8, 7], [147.5, 10], [150.4, 11], [157.2, 14], [161.7, 15], [181.3, 18], [187.6, 19], [204.1, 21], [213.1, 22]],
+      B: [[197.1, 2], [197.3, 3], [202.0, 6], [203.7, 7], [207.2, 10], [208.0, 11], [209.9, 14], [213.9, 15], [224.5, 18], [230.3, 19], [240.1, 21], [246.4, 22]],
+      C: [[269.8, 2], [269.4, 3], [266.1, 6], [267.2, 7], [265.4, 10], [265.7, 11], [262.4, 14], [266.8, 15], [267.5, 18], [271.0, 19], [274.8, 21], [275.7, 22]],
+      D: [[338.0, 2], [337.5, 3], [328.4, 6], [329.6, 7], [325.3, 10], [322.6, 11], [316.9, 14], [314.9, 15], [310.9, 18], [309.5, 19], [307.2, 21], [305.9, 22]],
+    };
+    const stabilo = [[240.1, rib(24)], [259.5, rib(24)], [281.5, rib(24)], [303.9, rib(24)], [260.1, 746 - centre], [283.1, 746 - centre], [309.8, 746 - centre]];
+    const brakeTops = [[384.2, 167.3], [383.3, 211.9], [381.8, 256.2], [380.0, 300.0], [377.6, 343.1], [374.8, 385.4], [371.4, 426.7], [367.6, 467.2],
+      [363.2, 506.7], [358.3, 545.0], [352.8, 581.9], [346.8, 617.4], [340.2, 651.7], [333.7, 682.1], [327.1, 709.8], [320.9, 733.6]];
+    const riserX = 0.95;
+    const links = { A: 0.24, B: 0.08, C: -0.08, D: -0.24 };
+    const linkY = -2.85 + 0.27;
+    const bridle = 6.074 * unit;
+    const riserLocal = side => [side * riserX, -bridle, 0];
+    const meanOf = points => [0, 1, 2].map(k => points.reduce((sum, p) => sum + p[k], 0) / points.length);
+    const below = (points, side, metres) => {
+      const mean = meanOf(points);
+      const riser = riserLocal(side);
+      const f = metres * unit / Math.hypot(...mean.map((value, k) => value - riser[k]));
+      return mean.map((value, k) => lerp(value, riser[k], f));
+    };
+    const surface = (px, py, side) => wingPoint(shape, px, py, side);
+    const rowZ = Object.fromEntries(Object.entries(tops).map(([row, list]) => [row, (shape.chordRef - (list[0][0] + list[1][0]) / 2) * scale * unit]));
+    const toRow = (point, row) => [point[0], point[1], lerp(point[2], rowZ[row] * (point[1] + bridle) / bridle, 0.75)];
+    const groups = {
+      A: { label: 'A lines', color: '--line-a' },
+      B: { label: 'B lines', color: '--line-b' },
+      C: { label: 'C lines', color: '--line-c' },
+      D: { label: 'D lines', color: '--line-d' },
+      stabilo: { label: 'Stabilo lines', color: '--line-stabilo', control: true },
+      brake: { label: 'Brake lines', color: '--line-brake', control: true },
+    };
+    const stems = [];
+    const leaves = [];
+    for (const side of [-1, 1]) {
+      const riser = side < 0 ? 'left' : 'right';
+      const prefix = side < 0 ? 'L-' : 'R-';
+      for (const row of 'ABCD') {
+        for (let i = 0; i < 3; i++) {
+          stems.push({ id: prefix + row + (i + 1), riser, group: row, anchor: [side * (riserX + (i - 1) * 0.05), links[row]] });
+          for (let j = 0; j < 2; j++) {
+            const m = 2 * i + j + 1;
+            const points = tops[row].slice(2 * m - 2, 2 * m).map(([px, n]) => surface(px, rib(n), side));
+            const top = toRow(below(points, side, 0.75), row);
+            leaves.push({ id: prefix + row + 'm' + m, stem: prefix + row + (i + 1), riser, group: row, local: top, fan: points.map(p => [top, p]) });
+          }
+        }
+      }
+      const stPoints = stabilo.map(([px, py]) => surface(px, py, side));
+      const stTop = below(stPoints, side, 0.45);
+      stems.push({ id: prefix + 'ST', riser, group: 'stabilo', anchor: [side * (riserX + 0.1), links.B] });
+      leaves.push({ id: prefix + 'STt', stem: prefix + 'ST', riser, group: 'stabilo', local: stTop, fan: stPoints.map(p => [stTop, p]) });
+      stems.push({ id: prefix + 'BR', riser, group: 'brake', anchor: [side * riserX, links.D - 0.09], forkBack: 0.5, bend: 3 });
+      for (let l = 0; l < 4; l++) {
+        const fan = [];
+        const forks = [0, 1].map(k => {
+          const points = brakeTops.slice(4 * l + 2 * k, 4 * l + 2 * k + 2).map(([px, py]) => surface(px, py - centre, side));
+          const fork = below(points, side, 0.5);
+          fan.push(...points.map(p => [fork, p]));
+          return fork;
+        });
+        const top = below(forks, side, 0.4);
+        fan.push(...forks.map(fork => [top, fork]));
+        leaves.push({ id: prefix + 'BrL' + (l + 1), stem: prefix + 'BR', riser, group: 'brake', local: top, fan });
+      }
+    }
+    function mirroredPairs(zone) {
+      const [front, rear, count] = zone === 'lower' ? ['A', 'D', 3] : ['Am', 'Dm', 6];
+      const pairs = [[['L-' + front + '1', 'R-' + front + '1'], ['L-' + rear + '1', 'R-' + rear + '1']]];
+      for (const side of ['L-', 'R-']) {
+        for (let i = 1; i < count; i++) pairs.push([[side + front + i, side + front + (i + 1)], [side + rear + i, side + rear + (i + 1)]]);
+      }
+      return pairs;
+    }
+    return {
+      id: 'blackoutPlus18', groups, stems, leaves, mirroredPairs, colorLower: true,
+      lowerGroups: { A: 'Lower A lines', B: 'Lower B lines', C: 'Lower C lines', D: 'Lower D lines', stabilo: 'Stabilo line', brake: 'Main brake lines' },
+      meta: {
+        maker: 'U-Turn', type: 'Acro paraglider, 50 cells', name: 'U-Turn Blackout Plus 18', shape: 'paraglider',
+        chart: { label: 'Blackout Plus manual', href: 'docs/U-Turn_Blackout_Plus_manual.pdf' },
+        note: 'Training model based on the Linecode-Info plan of the Blackout Plus manual: four risers, 12 main lines, a stabilo line and a main brake line per side. Upper lines start at the first fork; their own forks near the canopy are drawn with them. Arc, profile and fork heights are schematic.',
+      },
+      paraglider: shape, riserLinks: Object.values(links), harness: 'paraglider',
+      riserPose: { left: [-riserX, -2.85, 0], right: [riserX, -2.85, 0] },
+      linkHeight: 0.27, canopyOrigin: [0, linkY + bridle, 0],
+    };
+  }
+
   /** Lists the line sets the editor can load, the first one is the default. */
   const canopies = [
     { id: 'horizon150', label: 'PD Horizon 150', build: horizon150 },
     { id: 'comma110', label: 'Davinci Comma 110', build: davinciComma110 },
     { id: 'beamer3', label: 'Beamer 3', build: beamer3 },
+    { id: 'blackoutPlus18', label: 'U-Turn Blackout Plus 18', build: blackoutPlus18 },
   ];
 
   /** Builds the topological model and its geometry for a line set description. */
@@ -243,7 +387,9 @@
     const canopyFrame = { origin, scale: [size, size, size * (config.canopyChord ?? 1) * (config.chordScale ?? 1)] };
     for (const leaf of leaves) {
       const point = leaf.local ?? canopyPoint(leaf.u, leaf.v);
-      leaf.top = point.map((value, k) => value * canopyFrame.scale[k] + origin[k]);
+      const place = local => local.map((value, k) => value * canopyFrame.scale[k] + origin[k]);
+      leaf.top = place(point);
+      leaf.fan = (leaf.fan ?? []).map(segment => segment.map(place));
       leaf.stemIds = leaf.stems ?? [leaf.stem];
       leaf.stem = leaf.stemIds[0];
       leaf.stemIndexes = leaf.stemIds.map(id => stemIndex.get(id));
@@ -826,9 +972,14 @@
       }
       const yaw = canopyYaw(ops);
       const top = state.offsets?.canopy ?? [0, 0, 0];
+      const onCanopy = point => {
+        const xz = rotate2([point[0], point[2]], yaw);
+        return [xz[0] + top[0], point[1] + top[1], xz[1] + top[2]];
+      };
+      result.fans = new Map();
       for (const leaf of leaves) {
-        const xz = rotate2([leaf.top[0], leaf.top[2]], yaw);
-        result.upper.get(leaf.id).push([xz[0] + top[0], leaf.top[1] + top[1], xz[1] + top[2]]);
+        result.upper.get(leaf.id).push(onCanopy(leaf.top));
+        if (leaf.fan.length) result.fans.set(leaf.id, leaf.fan.map(segment => segment.map(onCanopy)));
       }
       result.poses = bodyPoses(state, ops, result.raw.lower[0]);
       result.marks = [];
@@ -1776,7 +1927,7 @@
     }
 
     return {
-      config, canopyFrame, lineZones, stems, leaves, paths, groups: config.groups, zones: ZONES, forkT: T_FORK, rogalloPoint,
+      config, canopyFrame, lineZones, stems, leaves, paths, groups: config.groups, zones: ZONES, forkT: T_FORK, rogalloPoint, wingPoint, wingChord,
       canopyPoint, initialState, motionBody, zoneOf, strand, lineRange, twistPreview,
       addTwist, addFlip, addPass, validatePass, passPreview, evaluate, sectionAt, windings, measure, describe, validState,
       packHistory, unpackHistory,
@@ -1784,7 +1935,7 @@
     };
   }
 
-  const api = { TAU, canopyPoint, rogalloPoint, horizon150, davinciComma110, beamer3, canopies, createModel };
+  const api = { TAU, canopyPoint, rogalloPoint, wingPoint, wingChord, horizon150, davinciComma110, beamer3, blackoutPlus18, canopies, createModel };
   global.UntanglerTopology = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

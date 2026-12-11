@@ -1,7 +1,7 @@
 function createUntanglerScene(host, model) {
   const {
     AmbientLight, BoxGeometry, BufferGeometry, CatmullRomCurve3, Color, ConeGeometry, CustomBlending,
-    DirectionalLight, DoubleSide, GreaterDepth, GridHelper, Group, HemisphereLight,
+    DirectionalLight, DoubleSide, GreaterDepth, Group, HemisphereLight,
     Line, LineBasicMaterial, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial,
     OrthographicCamera, Quaternion, Raycaster, Scene, SphereGeometry, Spherical, TorusGeometry,
     TubeGeometry, Vector2, Vector3, WebGLRenderer,
@@ -12,7 +12,7 @@ function createUntanglerScene(host, model) {
   const renderer = new WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
   renderer.setClearColor(0x151c22, 0);
-  renderer.domElement.setAttribute('aria-label', 'Interactive 3D model of the PD Horizon 150');
+  renderer.domElement.setAttribute('aria-label', 'Interactive 3D model of the ' + model.config.meta.name);
   host.prepend(renderer.domElement);
 
   const scene = new Scene();
@@ -25,11 +25,6 @@ function createUntanglerScene(host, model) {
   fill.position.set(4, 1, -4);
   scene.add(fill);
 
-  const floor = new GridHelper(44, 44, 0xffffff, 0xd3d3d3);
-  floor.position.y = -6.15;
-  floor.material.transparent = true;
-  floor.material.opacity = 0.51;
-  scene.add(floor);
 
   const camera = new OrthographicCamera(-7, 7, 7, -7, 0.1, 100);
   const homePoses = model.evaluate(model.initialState(true)).poses;
@@ -202,8 +197,75 @@ function createUntanglerScene(host, model) {
     }
   }
 
+  function buildParaglider() {
+    const shape = model.config.paraglider;
+    const paint = {
+      top: new Color(0x1b1e23), bottom: new Color(0xefece3), inside: new Color(0x0f1114), cyan: new Color(0x2fe3ef),
+      seam: new Color(0x2a6f7a),
+      bands: [0x1f6573, 0x27cf35, 0xf1e42a, 0xf08a1f, 0xe3271f, 0x8d2129, 0x6e1a20].map(hex => new Color(hex)),
+    };
+    const ribs = shape.ribs.map(rib => rib.y);
+    const tipY = shape.tip.y;
+    const edges = [...ribs, tipY];
+    const cellOf = y => {
+      let k = 0;
+      while (k < edges.length - 2 && edges[k + 1] < y) k++;
+      return k + (y - edges[k]) / (edges[k + 1] - edges[k]);
+    };
+    const across = [];
+    for (let k = edges.length - 1; k > 0; k--) for (let i = 6; i > 0; i--) across.push(-(edges[k - 1] + (edges[k] - edges[k - 1]) * i / 6));
+    across.push(0);
+    for (let k = 1; k < edges.length; k++) for (let i = 1; i <= 6; i++) across.push(edges[k - 1] + (edges[k] - edges[k - 1]) * i / 6);
+    const spaced = (from, to, count) => Array.from({ length: count + 1 }, (_, i) => from + (to - from) * (1 - Math.cos(Math.PI * i / count)) / 2);
+    const profile = v => Math.max(0, 10 * (0.2969 * Math.sqrt(v) - 0.126 * v - 0.3516 * v * v + 0.2843 * v ** 3 - 0.1015 * v ** 4) / 1.0016);
+    const chordAt = y => {
+      const { le, te } = model.wingChord(shape, Math.abs(y));
+      return { le, te, metres: (te - le) * shape.scale };
+    };
+    const cellBulge = y => Math.sin(Math.PI * (cellOf(Math.abs(y)) % 1));
+    const side = y => (y < 0 ? -1 : 1);
+    const at = (y, v, lift) => {
+      const { le, te } = chordAt(y);
+      return model.wingPoint(shape, le + v * (te - le), Math.abs(y), side(y), lift);
+    };
+    const thickness = (y, v) => {
+      const { metres } = chordAt(y);
+      const taper = (1 - 0.35 * (Math.abs(y) / tipY) ** 2) * Math.sqrt(clamp((tipY - Math.abs(y)) / (tipY - ribs.at(-1)), 0, 1));
+      return metres * taper * (0.15 * profile(v) + 0.028 * cellBulge(y) * (0.35 + 0.65 * profile(v)));
+    };
+    const band = (y, v) => {
+      const position = cellOf(Math.abs(y)) - 5.2 + 1.8 * v;
+      if (position < 0) return null;
+      const index = Math.floor(position / 2.7);
+      if (index >= paint.bands.length || position - 2.7 * index > 1.7) return null;
+      return paint.bands[index];
+    };
+    const topColor = (y, v) => {
+      const cell = cellOf(Math.abs(y));
+      const tint = band(y, v);
+      if (tint) return tint;
+      if (cell < 5 && v > 0.1 && v < 0.16 && cell % 1 > 0.25 && cell % 1 < 0.8) return paint.cyan;
+      if (cell > 21 && v > 0.32 && v < 0.37) return paint.cyan;
+      return paint.top;
+    };
+    const bottomColor = (y, v) => {
+      const cell = cellOf(Math.abs(y));
+      if (v < 0.14) return band(y, 0) ?? paint.top;
+      if (cell > 9 && v < 0.19) return paint.seam;
+      return paint.bottom;
+    };
+    const intake = 0.035;
+    fabricMesh(across, spaced(0, 1, 40), (y, v) => at(y, v, thickness(y, v)), topColor);
+    fabricMesh(across, spaced(intake, 1, 30), (y, v) => {
+      const { metres } = chordAt(y);
+      return at(y, v, -0.012 * metres * cellBulge(y) * Math.sin(Math.PI * v));
+    }, bottomColor);
+    fabricMesh(across, [0, 1], (y, h) => at(y, 0.12, h * thickness(y, 0.12)), () => paint.inside);
+  }
+
   if (model.config.round) buildRound();
   else if (model.config.rogallo) buildRogallo();
+  else if (model.config.paraglider) buildParaglider();
   else buildWing();
 
   function makeRiser(key, side) {
@@ -220,16 +282,18 @@ function createUntanglerScene(host, model) {
       bodyMeshes.push(mesh);
       return mesh;
     }
+    const links = model.config.riserLinks ?? [0.16, -0.16];
+    const strapDepth = links.length > 2 ? 0.035 : 0.06;
     add(new Mesh(new BoxGeometry(0.19, 0.88, 0.072), nylon), [0, -0.19, 0]);
-    for (const depth of [-0.16, 0.16]) {
-      const strap = add(new Mesh(new BoxGeometry(0.18, 0.58, 0.06), nylon), [0, 0, depth / 2]);
-      strap.rotation.x = Math.sign(depth) * 0.30;
+    for (const depth of links) {
+      const strap = add(new Mesh(new BoxGeometry(0.18, 0.58, strapDepth), nylon), [0, 0, depth / 2]);
+      strap.rotation.x = 0.30 * depth / 0.16;
       add(new Mesh(new BoxGeometry(0.25, 0.08, 0.08), metal), [0, 0.27, depth]);
     }
     add(new Mesh(new BoxGeometry(0.146, 0.20, 0.013), accent), [0, 0.12, 0.043]);
     const buckle = add(new Mesh(new TorusGeometry(0.131, 0.033, 8, 20), metal), [0, -0.69, 0]);
     buckle.scale.y = 1.28;
-    const toggle = add(new Mesh(new TorusGeometry(0.1, 0.03, 8, 24), fabric), [0, 0.135, -0.205]);
+    const toggle = add(new Mesh(new TorusGeometry(0.1, 0.03, 8, 24), fabric), [0, 0.135, Math.min(...links) - 0.045]);
     toggle.scale.y = 1.35;
     toggle.rotation.x = -0.30;
     return group;
@@ -259,21 +323,128 @@ function createUntanglerScene(host, model) {
   const harness = new Group();
   scene.add(harness);
   bodies.risers = harness;
-  const packMaterial = new MeshStandardMaterial({ color: 0x566579, roughness: 0.92 });
-  const webbing = new MeshStandardMaterial({ color: 0x384252, roughness: 0.97 });
   const harnessUp = new Vector3(0, 1, 0);
-  function harnessPart(size, position, material) {
-    const mesh = new Mesh(new BoxGeometry(...size), material);
+  const fabricOf = (color, roughness = 0.9) => new MeshStandardMaterial({ color, roughness });
+  const steel = new MeshStandardMaterial({ color: 0xb8c2cc, metalness: 0.75, roughness: 0.3 });
+  function harnessMesh(geometry, position, material, rotation = [0, 0, 0], scale = [1, 1, 1]) {
+    const mesh = new Mesh(geometry, material);
     mesh.position.fromArray(position);
+    mesh.rotation.set(...rotation);
+    mesh.scale.fromArray(scale);
     mesh.userData.object = 'risers';
     harness.add(mesh);
     bodyMeshes.push(mesh);
     return mesh;
   }
-  harnessPart([1.08, 1.02, 0.46], [0, -0.58, -0.16], packMaterial);
-  harnessPart([1.01, 0.39, 0.08], [0, -0.33, -0.40], webbing);
-  harnessPart([0.95, 0.12, 0.08], [0, -0.89, 0.08], webbing);
-  const straps = [-1, 1].map(() => harnessPart([0.15, 1, 0.09], [0, 0, 0], webbing));
+  function harnessPart(size, position, material) {
+    return harnessMesh(new BoxGeometry(...size), position, material);
+  }
+  function roundedBlock(width, height, depth, radius) {
+    const shape = new THREE.Shape();
+    const [w, h] = [width / 2 - radius, height / 2 - radius];
+    shape.moveTo(-w, -h - radius);
+    shape.lineTo(w, -h - radius);
+    shape.quadraticCurveTo(w + radius, -h - radius, w + radius, -h);
+    shape.lineTo(w + radius, h);
+    shape.quadraticCurveTo(w + radius, h + radius, w, h + radius);
+    shape.lineTo(-w, h + radius);
+    shape.quadraticCurveTo(-w - radius, h + radius, -w - radius, h);
+    shape.lineTo(-w - radius, -h);
+    shape.quadraticCurveTo(-w - radius, -h - radius, -w, -h - radius);
+    const bevel = Math.min(radius, depth / 3);
+    const geometry = new THREE.ExtrudeGeometry(shape, { depth: depth - 2 * bevel, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel * 0.8, bevelSegments: 4, curveSegments: 8 });
+    geometry.center();
+    geometry.computeVertexNormals();
+    return geometry;
+  }
+  function strapBetween(from, to, material, width = 0.13, thickness = 0.05) {
+    const start = new Vector3(...from);
+    const end = new Vector3(...to);
+    const mesh = harnessMesh(new BoxGeometry(width, 1, thickness), start.clone().lerp(end, 0.5).toArray(), material);
+    mesh.scale.y = start.distanceTo(end);
+    mesh.quaternion.setFromUnitVectors(harnessUp, end.clone().sub(start).normalize());
+    return mesh;
+  }
+
+  function buildSkydiveRig() {
+    const black = fabricOf(0x1b1e23);
+    const accent = fabricOf(0x2456c9, 0.8);
+    const binding = fabricOf(0x8a929c);
+    const strap = fabricOf(0x24282f, 0.97);
+    const pad = fabricOf(0x30353d);
+    harnessMesh(roundedBlock(1.36, 1.62, 0.42, 0.2), [0, -0.66, -0.5], black);
+    harnessMesh(roundedBlock(1.24, 0.5, 0.08, 0.14), [0, -0.16, -0.73], accent);
+    harnessMesh(roundedBlock(1.24, 0.06, 0.09, 0.03), [0, -0.44, -0.74], binding);
+    harnessMesh(roundedBlock(1.18, 0.9, 0.06, 0.16), [0, -0.94, -0.72], black);
+    for (const side of [-1, 1]) harnessMesh(roundedBlock(0.1, 1.5, 0.36, 0.05), [side * 0.66, -0.66, -0.5], accent);
+    harnessMesh(roundedBlock(0.5, 0.26, 0.06, 0.08), [0, -1.32, -0.74], strap);
+    harnessMesh(new THREE.CylinderGeometry(0.035, 0.035, 0.22, 10), [0.2, -1.38, -0.78], fabricOf(0x3b4048), [0, 0, Math.PI / 2]);
+    harnessMesh(new SphereGeometry(0.07, 14, 10), [0.34, -1.38, -0.78], fabricOf(0xd8dde3, 0.5));
+    harnessMesh(roundedBlock(0.24, 0.08, 0.05, 0.02), [0, 0.1, -0.74], fabricOf(0xd1252b, 0.7));
+    harnessMesh(roundedBlock(1.1, 1.3, 0.08, 0.18), [0, -0.62, -0.27], pad);
+    for (const side of [-1, 1]) {
+      strapBetween([side * 0.95, 0.02, 0], [side * 0.6, 0.18, -0.3], strap);
+      strapBetween([side * 0.62, -1.36, 0.06], [side * 0.62, -1.3, -0.3], strap);
+      harnessMesh(new TorusGeometry(0.075, 0.022, 8, 18), [side * 0.62, -1.36, 0.06], steel, [0, Math.PI / 2, 0]);
+    }
+    strapBetween([-0.84, -0.48, 0.04], [0.84, -0.48, 0.04], strap, 0.1, 0.04);
+    harnessMesh(new BoxGeometry(0.16, 0.12, 0.05), [0, -0.48, 0.07], steel);
+    harnessMesh(roundedBlock(0.16, 0.26, 0.09, 0.07), [0.86, -0.72, 0.1], fabricOf(0xd1252b, 0.7));
+    harnessMesh(new TorusGeometry(0.08, 0.02, 8, 18), [-0.86, -0.72, 0.1], steel);
+    return { strapEnd: side => new Vector3(side * 0.62, -1.36, 0.06) };
+  }
+
+  function buildAcroHarness() {
+    const petrol = fabricOf(0x1d5963, 0.85);
+    const dark = fabricOf(0x161a1f);
+    const mesh = fabricOf(0xb6bcc3, 0.95);
+    const strap = fabricOf(0xa9b0b8, 0.9);
+    const lime = fabricOf(0x9be22d, 0.6);
+    const white = fabricOf(0xf2f4f6, 0.6);
+    const profile = new THREE.Shape();
+    profile.moveTo(-0.5, 1.08);
+    profile.quadraticCurveTo(-0.64, 0.4, -0.66, -0.4);
+    profile.quadraticCurveTo(-0.66, -1.02, -0.1, -1.02);
+    profile.lineTo(0.42, -0.96);
+    profile.quadraticCurveTo(0.66, -0.92, 0.64, -0.62);
+    profile.lineTo(0.6, -0.5);
+    profile.lineTo(-0.22, -0.46);
+    profile.quadraticCurveTo(-0.34, -0.44, -0.34, -0.3);
+    profile.lineTo(-0.3, 1.04);
+    profile.quadraticCurveTo(-0.4, 1.14, -0.5, 1.08);
+    const shell = new THREE.ExtrudeGeometry(profile, { depth: 1.56, bevelEnabled: true, bevelThickness: 0.08, bevelSize: 0.06, bevelSegments: 4, curveSegments: 10 });
+    shell.rotateY(-Math.PI / 2);
+    shell.translate(0.78, 0, 0);
+    shell.computeVertexNormals();
+    harnessMesh(shell, [0, 0, 0], petrol);
+    harnessMesh(new BoxGeometry(1.36, 1.4, 0.04), [0, 0.32, -0.24], mesh);
+    harnessMesh(new BoxGeometry(1.36, 0.04, 0.78), [0, -0.4, 0.17], mesh);
+    harnessMesh(new SphereGeometry(1, 28, 18), [0, 0.28, -0.62], petrol, [0, 0, 0], [0.6, 0.72, 0.22]);
+    harnessMesh(new TorusGeometry(1, 0.035, 8, 48), [0, 0.28, -0.7], white, [0, 0, 0], [0.5, 0.62, 1]);
+    harnessMesh(roundedBlock(1.3, 0.3, 0.3, 0.12), [0, -0.92, -0.22], dark);
+    for (const side of [-1, 1]) {
+      harnessMesh(roundedBlock(0.62, 0.66, 0.06, 0.1), [side * 0.86, -0.16, 0.02], dark, [0, Math.PI / 2, 0]);
+      strapBetween([side * 0.4, 1.06, -0.32], [side * 0.48, 0.34, 0.02], strap);
+      strapBetween([side * 0.48, 0.34, 0.02], [side * 0.86, 0.02, 0.02], strap);
+      harnessMesh(new TorusGeometry(0.1, 0.022, 8, 20), [side * 0.92, -0.5, 0.3], lime, [0, Math.PI / 2, 0]);
+    }
+    strapBetween([-0.5, 0.36, 0.04], [0.5, 0.36, 0.04], strap, 0.09, 0.04);
+    harnessMesh(new BoxGeometry(0.14, 0.11, 0.05), [0, 0.36, 0.07], steel);
+    return { strapEnd: side => new Vector3(side * 0.86, -0.05, 0.02) };
+  }
+
+  function buildSchematicPack() {
+    const packMaterial = fabricOf(0x566579, 0.92);
+    const webbing = fabricOf(0x384252, 0.97);
+    harnessPart([1.08, 1.02, 0.46], [0, -0.58, -0.16], packMaterial);
+    harnessPart([1.01, 0.39, 0.08], [0, -0.33, -0.40], webbing);
+    harnessPart([0.95, 0.12, 0.08], [0, -0.89, 0.08], webbing);
+    return { strapEnd: side => new Vector3(side * 0.41, -0.45, 0.08), material: webbing };
+  }
+
+  const rigBuilders = { skydive: buildSkydiveRig, paraglider: buildAcroHarness };
+  const rig = (rigBuilders[model.config.harness] ?? buildSchematicPack)();
+  const straps = [-1, 1].map(() => harnessPart([0.15, 1, 0.09], [0, 0, 0], rig.material ?? fabricOf(0x24282f, 0.97)));
   const crossbrace = new Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1, 8), new MeshStandardMaterial({ color: 0x1d232b, roughness: 0.9 }));
   crossbrace.userData.object = 'risers';
   crossbrace.visible = Boolean(model.config.fixedRisers);
@@ -285,6 +456,11 @@ function createUntanglerScene(host, model) {
   const objectTint = new Color();
 
   const stemBranches = new Map(model.stems.map(stem => [stem.id, stem.leaves]));
+  const soleStem = new Map(model.leaves
+    .filter(leaf => leaf.stemIds.length === 1 && stemBranches.get(leaf.stem).length === 1)
+    .map(leaf => [leaf.id, leaf.stem]));
+  const wholeLine = id => [id, ...(stemBranches.get(id) ?? []), ...(soleStem.has(id) ? [soleStem.get(id)] : [])];
+  const fanPaths = new Map();
   const threads = new Map();
   function makeThread(id, colorToken) {
     const thread = new Line(new BufferGeometry(), new LineBasicMaterial({ transparent: true, opacity: 0.91 }));
@@ -357,11 +533,44 @@ function createUntanglerScene(host, model) {
     render();
   }
 
+  function mergeGeometries(list) {
+    const merged = new BufferGeometry();
+    const index = [];
+    let offset = 0;
+    for (const name of ['position', 'normal', 'uv']) {
+      const arrays = list.map(geometry => geometry.getAttribute(name).array);
+      const data = new Float32Array(arrays.reduce((sum, array) => sum + array.length, 0));
+      let at = 0;
+      for (const array of arrays) {
+        data.set(array, at);
+        at += array.length;
+      }
+      merged.setAttribute(name, new THREE.Float32BufferAttribute(data, list[0].getAttribute(name).itemSize));
+    }
+    for (const geometry of list) {
+      for (const i of geometry.index.array) index.push(i + offset);
+      offset += geometry.getAttribute('position').count;
+      geometry.dispose();
+    }
+    merged.setIndex(index);
+    return merged;
+  }
+
+  function highlightGeometry(id, curve) {
+    const parts = [new TubeGeometry(curve, curve.points.length, 0.023, 6, false)];
+    const fan = fanPaths.get(id);
+    if (fan) {
+      const path = new THREE.CurvePath();
+      for (let i = 1; i < fan.length; i++) path.add(new THREE.LineCurve3(fan[i - 1], fan[i]));
+      parts.push(new TubeGeometry(path, 4 * (fan.length - 1), 0.023, 6, false));
+    }
+    return parts.length > 1 ? mergeGeometries(parts) : parts[0];
+  }
+
   function updateHighlights() {
     const colors = new Map();
     const paint = (id, color) => {
-      colors.set(id, color);
-      for (const branch of stemBranches.get(id) ?? []) colors.set(branch, color);
+      for (const part of wholeLine(id)) colors.set(part, color);
     };
     inspected.forEach(id => paint(id, inspectColor));
     selection.entry.forEach(id => id && paint(id, selectionColors[0]));
@@ -383,10 +592,10 @@ function createUntanglerScene(host, model) {
         mesh.material.color.set(color);
         if (mesh.userData.curve === curve) continue;
         mesh.geometry.dispose();
-        mesh.geometry = new TubeGeometry(curve, curve.points.length, 0.023, 6, false);
+        mesh.geometry = highlightGeometry(id, curve);
         mesh.userData.curve = curve;
       } else {
-        const highlight = new Mesh(new TubeGeometry(curve, curve.points.length, 0.023, 6, false), new MeshBasicMaterial({ color }));
+        const highlight = new Mesh(highlightGeometry(id, curve), new MeshBasicMaterial({ color }));
         highlight.userData.curve = curve;
         highlight.renderOrder = drawOrder.lines;
         scene.add(highlight);
@@ -451,7 +660,7 @@ function createUntanglerScene(host, model) {
     straps.forEach((strap, index) => {
       const side = index === 0 ? -1 : 1;
       const start = new Vector3(side * span / 2, 0, 0);
-      const end = new Vector3(side * 0.41, -0.45, 0.08);
+      const end = rig.strapEnd(side);
       const direction = end.clone().sub(start);
       strap.position.copy(start).lerp(end, 0.5);
       strap.scale.y = direction.length();
@@ -468,6 +677,15 @@ function createUntanglerScene(host, model) {
         }
       }
     }
+  }
+
+  function fanWalk(node, segments) {
+    const walk = [];
+    for (const [from, to] of segments) {
+      if (from.distanceTo(node) > 1e-6) continue;
+      walk.push(to, ...fanWalk(to, segments), node);
+    }
+    return walk;
   }
 
   function update(evaluation, isConnected) {
@@ -491,8 +709,10 @@ function createUntanglerScene(host, model) {
     for (const zone of ['lower', 'upper']) {
       for (const [id, path] of evaluation[zone]) {
         const points = path.map(toVector);
+        const fan = fanWalk(points.at(-1), (evaluation.fans?.get(id) ?? []).map(segment => segment.map(toVector)));
+        if (fan.length) fanPaths.set(id, [points.at(-1), ...fan]);
         threads.get(id).geometry.dispose();
-        threads.get(id).geometry = new BufferGeometry().setFromPoints(points);
+        threads.get(id).geometry = new BufferGeometry().setFromPoints([...points, ...fan]);
         curves.set(id, new CatmullRomCurve3(points));
         if (zone === 'upper') markers.get(id).position.copy(points.at(-1));
       }
@@ -516,7 +736,7 @@ function createUntanglerScene(host, model) {
 
   function setFaded(ids) {
     if (!ids.length && !faded.size) return;
-    faded = new Set(ids.flatMap(id => [id, ...(stemBranches.get(id) ?? [])]));
+    faded = new Set(ids.flatMap(wholeLine));
     updateHighlights();
     render();
   }
@@ -609,7 +829,6 @@ function createUntanglerScene(host, model) {
     inspectColor = color('--line-inspect');
     objectTint.set(color('--focus'));
     updateObjectHighlight();
-    floor.material.color.set(color('--grid-line'));
     for (const material of [cutMaterial, hiddenCutMaterial]) material.color.set(color('--arrow'));
     for (const thread of threads.values()) thread.material.color.set(color(thread.userData.colorToken));
     for (const [id, marker] of markers) marker.material.color.copy(threads.get(id).material.color);
