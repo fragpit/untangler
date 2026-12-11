@@ -186,7 +186,21 @@ function createUntanglerScene(host, model) {
     }
   }
 
+  function buildRogallo() {
+    const shape = model.config.rogallo;
+    const red = new Color(0xd42a2f);
+    const white = new Color(0xf1f2f5);
+    const panels = 9;
+    const along = Array.from({ length: 25 }, (_, i) => i / 24);
+    const across = Array.from({ length: panels * 4 + 1 }, (_, i) => i / (panels * 4));
+    for (const side of [-1, 1]) {
+      fabricMesh(along, across, (p, q) => model.rogalloPoint(shape, p, q, side),
+        (p, q) => (Math.min(panels - 1, Math.floor(q * panels)) % 2 === 0 ? red : white));
+    }
+  }
+
   if (model.config.round) buildRound();
+  else if (model.config.rogallo) buildRogallo();
   else buildWing();
 
   function makeRiser(key, side) {
@@ -257,6 +271,11 @@ function createUntanglerScene(host, model) {
   harnessPart([1.01, 0.39, 0.08], [0, -0.33, -0.40], webbing);
   harnessPart([0.95, 0.12, 0.08], [0, -0.89, 0.08], webbing);
   const straps = [-1, 1].map(() => harnessPart([0.15, 1, 0.09], [0, 0, 0], webbing));
+  const crossbrace = new Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1, 8), new MeshStandardMaterial({ color: 0x1d232b, roughness: 0.9 }));
+  crossbrace.userData.object = 'risers';
+  crossbrace.visible = Boolean(model.config.fixedRisers);
+  scene.add(crossbrace);
+  if (crossbrace.visible) bodyMeshes.push(crossbrace);
   const bodyMaterials = new Map(bodyMeshes.map(mesh => [
     mesh.material, { object: mesh.userData.object, color: mesh.material.color.clone() },
   ]));
@@ -271,7 +290,7 @@ function createUntanglerScene(host, model) {
     scene.add(thread);
     threads.set(id, thread);
   }
-  for (const stem of model.stems) makeThread(stem.id, model.config.cascades === false ? model.groups[stem.group].color : '--line-lower');
+  for (const stem of model.stems) makeThread(stem.id, model.config.colorLower || model.config.cascades === false ? model.groups[stem.group].color : '--line-lower');
   for (const leaf of model.leaves) makeThread(leaf.id, model.groups[leaf.group].color);
 
   const attachments = new Group();
@@ -374,6 +393,14 @@ function createUntanglerScene(host, model) {
     harness.visible = connected;
     const left = toVector(poses.left.position);
     const right = toVector(poses.right.position);
+    if (crossbrace.visible) {
+      const lift = new Vector3(0, model.config.linkHeight, 0);
+      const from = left.clone().add(lift);
+      const to = right.clone().add(lift);
+      crossbrace.position.copy(from).lerp(to, 0.5);
+      crossbrace.scale.y = from.distanceTo(to);
+      crossbrace.quaternion.setFromUnitVectors(harnessUp, to.clone().sub(from).normalize());
+    }
     const span = left.distanceTo(right);
     harness.position.fromArray(poses.rig.position).add(new Vector3(0, -0.69, 0));
     harness.rotation.set(0, yawTo(poses.rig.yaw), 0);

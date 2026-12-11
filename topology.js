@@ -71,6 +71,7 @@
     }
     return {
       id: 'horizon150', groups, stems, leaves, mirroredPairs,
+      lowerGroups: { AB: 'Lower A/B lines', CD: 'Lower C/D lines', brake: 'Lower brake lines' },
       meta: {
         maker: 'Performance Designs', type: '7-cell canopy', name: 'PD Horizon 150', shape: 'wing',
         chart: { label: 'PD line trim chart', href: 'Докс/PD_Horizon_120-150_Line_Trim_Chart.pdf' },
@@ -138,10 +139,90 @@
     };
   }
 
+  /**
+   * Returns a point of a schematic Rogallo half-wing in canopy coordinates: p runs from
+   * the nose (0) to the trailing edge (1), q from the keel (0) to the outer edge (1).
+   * The fabric between keel and edge billows upward. side is -1 for left, 1 for right.
+   */
+  function rogalloPoint(shape, p, q, side) {
+    const keel = shape.keel.nose.map((value, k) => lerp(value, shape.keel.tail[k], p));
+    const edge = shape.edge.nose.map((value, k) => lerp(value, shape.edge.tip[k], p));
+    edge[0] *= side;
+    const span = Math.hypot(edge[0] - keel[0], edge[2] - keel[2]);
+    const point = keel.map((value, k) => lerp(value, edge[k], q));
+    point[1] += shape.billow * span * Math.sin(Math.PI * q);
+    return point;
+  }
+
+  /**
+   * Describes the High Adventure Beamer 3 Rogallo reserve: two risers joined by a cord,
+   * a bundle of lines on each. Nine middle lines run to the keel, each made of a branch
+   * from either riser joined at mid height; nine wing lines per side run to the outer
+   * edge, and a brake line per side to the trailing edge. Counts follow the manual and
+   * maker specs (18 panels, middle lines 9x2); lengths are schematic.
+   */
+  function beamer3() {
+    const unit = 3.36;
+    const count = 9;
+    const shape = {
+      keel: { nose: [0, 0.1 * unit, 1.6 * unit], tail: [0, 0, -1.8 * unit] },
+      edge: { nose: [0.5 * unit, -0.15 * unit, 1.4 * unit], tip: [3.0 * unit, -0.9 * unit, -1.6 * unit] },
+      billow: 0.32,
+    };
+    const groups = {
+      middle: { label: 'Middle lines', color: '--line-a' },
+      wing: { label: 'Wing lines', color: '--line-c' },
+      brake: { label: 'Brake lines', color: '--line-brake', control: true },
+    };
+    const riserX = 0.95;
+    const stems = [];
+    const leaves = [];
+    for (let i = 0; i < count; i++) {
+      const n = i + 1;
+      const z = 0.12 - 0.03 * i;
+      for (const side of [-1, 1]) {
+        const riser = side < 0 ? 'left' : 'right';
+        const prefix = side < 0 ? 'L-' : 'R-';
+        stems.push({ id: prefix + 'M' + n, riser, group: 'middle', anchor: [side * (riserX - 0.05), -z] });
+        stems.push({ id: prefix + 'W' + n, riser, group: 'wing', anchor: [side * (riserX + 0.05), z] });
+        leaves.push({ id: (side < 0 ? 'LW' : 'RW') + n, stem: prefix + 'W' + n, riser, group: 'wing', local: rogalloPoint(shape, i / (count - 1), 1, side) });
+      }
+      leaves.push({ id: 'M' + n, stems: ['L-M' + n, 'R-M' + n], riser: 'both', group: 'middle', local: rogalloPoint(shape, 1 - i / (count - 1), 0, 1) });
+    }
+    for (const side of [-1, 1]) {
+      const prefix = side < 0 ? 'L-' : 'R-';
+      const riser = side < 0 ? 'left' : 'right';
+      stems.push({ id: prefix + 'B', riser, group: 'brake', anchor: [side * riserX, -0.22] });
+      leaves.push({ id: (side < 0 ? 'LB' : 'RB'), stem: prefix + 'B', riser, group: 'brake', local: rogalloPoint(shape, 1, 0.62, side) });
+    }
+    function mirroredPairs(zone) {
+      const pairs = [];
+      for (let n = 1; n < count; n++) {
+        pairs.push(zone === 'lower'
+          ? [['L-W' + n, 'L-W' + (n + 1)], ['R-W' + n, 'R-W' + (n + 1)]]
+          : [['LW' + n, 'LW' + (n + 1)], ['RW' + n, 'RW' + (n + 1)]]);
+      }
+      return pairs;
+    }
+    return {
+      id: 'beamer3', groups, stems, leaves, mirroredPairs, fixedRisers: true, colorLower: true,
+      lowerGroups: { middle: 'Lower middle lines', wing: 'Lower wing lines', brake: 'Lower brake lines' },
+      meta: {
+        maker: 'High Adventure', type: 'Rogallo reserve, 18 panels', name: 'Beamer 3', shape: 'rogallo',
+        chart: { label: 'Beamer 3 manual', href: 'Докс/Beamer_3_manual_en.pdf' },
+        note: 'Training model based on the Beamer 3 manual: two risers joined by a cord, middle lines 9x2 joining above the risers, 9 wing lines and a brake line per side. Lengths and canopy shape are schematic.',
+      },
+      rogallo: shape,
+      riserPose: { left: [-riserX, -2.85, 0], right: [riserX, -2.85, 0] },
+      linkHeight: 0.27, canopyOrigin: [0, -2.85 + 0.27 + 4.6 * unit, 0],
+    };
+  }
+
   /** Lists the line sets the editor can load, the first one is the default. */
   const canopies = [
     { id: 'horizon150', label: 'PD Horizon 150', build: horizon150 },
     { id: 'comma110', label: 'Davinci Comma 110', build: davinciComma110 },
+    { id: 'beamer3', label: 'Beamer 3', build: beamer3 },
   ];
 
   /** Builds the topological model and its geometry for a line set description. */
@@ -160,8 +241,11 @@
     for (const leaf of leaves) {
       const point = leaf.local ?? canopyPoint(leaf.u, leaf.v);
       leaf.top = point.map((value, k) => value * canopyFrame.scale[k] + origin[k]);
-      leaf.stemIndex = stemIndex.get(leaf.stem);
-      stems[leaf.stemIndex].leaves.push(leaf.id);
+      leaf.stemIds = leaf.stems ?? [leaf.stem];
+      leaf.stem = leaf.stemIds[0];
+      leaf.stemIndexes = leaf.stemIds.map(id => stemIndex.get(id));
+      leaf.stemIndex = leaf.stemIndexes[0];
+      for (const i of leaf.stemIndexes) stems[i].leaves.push(leaf.id);
     }
     const yTop = Math.min(...leaves.map(leaf => leaf.top[1])) - 0.2;
     const yAt = t => lerp(linkY, yTop, t);
@@ -173,6 +257,23 @@
       stem.fork = [lerp(stem.anchor[0], mean[0], k), lerp(stem.anchor[1], mean[2], k)];
       if (stem.forkBack) stem.fork[1] = lerp(stem.fork[1], mean[2], stem.forkBack);
     }
+    for (const leaf of leaves) {
+      if (leaf.stemIndexes.length < 2) continue;
+      const junction = [0, 1].map(k => leaf.stemIndexes.reduce((sum, i) => sum + stems[i].fork[k], 0) / leaf.stemIndexes.length);
+      for (const i of leaf.stemIndexes) stems[i].fork = junction;
+    }
+    const merges = leaves.some(leaf => leaf.stemIndexes.length > 1);
+    const paths = [];
+    for (const stem of stems) stem.paths = [];
+    leaves.forEach((leaf, li) => {
+      leaf.paths = leaf.stemIndexes.map(si => {
+        const id = leaf.stemIndexes.length > 1 ? leaf.id + '/' + stems[si].id : leaf.id;
+        paths.push({ id, stem: si, leaf: li, riser: stems[si].riser });
+        stems[si].paths.push(id);
+        return id;
+      });
+    });
+    const pathIndex = new Map(paths.map((path, i) => [path.id, i]));
 
     const memberCache = new Map();
     function members(body, zone) {
@@ -235,7 +336,7 @@
     }
 
     function initialState(connected = true) {
-      return { version: 3, connected: config.singleRiser ? true : connected, ops: [], offsets: { canopy: [0, 0, 0], rig: [0, 0, 0] } };
+      return { version: 3, connected: config.singleRiser || config.fixedRisers ? true : connected, ops: [], offsets: { canopy: [0, 0, 0], rig: [0, 0, 0] } };
     }
 
     function motionBody(state, object) {
@@ -284,15 +385,17 @@
       let afterUpper = false;
       for (const op of ops) {
         op.persist = persistOf(op);
-        const fixed = op.kind === 'pass' || (op.kind === 'block' && !op.free) ||
-          (op.kind === 'block' && !blockMembers(op.set, 'lower'));
+        const fits = zone => op.kind !== 'block' || blockMembers(op.set, zone) !== null;
+        const fixed = op.kind === 'pass' || (op.kind === 'block' && !op.free) || !fits('lower');
         if (fixed) {
-          if (op.kind === 'block' && !op.free) op.zone = blockMembers(op.set, 'lower') && op.zone === 'lower' ? 'lower' : 'upper';
+          if (op.kind === 'block' && !op.free) op.zone = fits(op.zone) ? op.zone : op.zone === 'lower' ? 'upper' : 'lower';
           if (op.kind === 'block' && op.free) op.zone = 'upper';
           if (op.zone === 'upper') afterUpper = true;
           continue;
         }
-        op.zone = afterUpper ? 'upper' : 'lower';
+        if (merges && op.kind !== 'block') op.zone = op.body === 'canopy' ? 'upper' : 'lower';
+        else op.zone = afterUpper && fits('upper') ? 'upper' : 'lower';
+        if (op.zone === 'upper') afterUpper = true;
         op.t = REF[op.zone];
       }
       layoutSlabs(ops);
@@ -309,12 +412,11 @@
 
     function blockMembers(set, zone) {
       const inside = new Set(set);
-      if (zone === 'upper') return leaves.flatMap((leaf, i) => (inside.has(leaf.id) ? [i] : []));
       const list = [];
       let covered = 0;
-      stems.forEach((stem, i) => {
-        const count = stem.leaves.filter(id => inside.has(id)).length;
-        if (count === stem.leaves.length) {
+      strands[zone].forEach((strand, i) => {
+        const count = strand.paths.filter(id => inside.has(id)).length;
+        if (count === strand.paths.length) {
           list.push(i);
           covered += count;
         } else if (count > 0) covered = -Infinity;
@@ -608,8 +710,9 @@
         return poses;
       }
       for (const riser of ['left', 'right']) {
-        const front = stems.flatMap((stem, i) => stem.riser === riser && stem.link === 'front' ? [i] : []);
-        const rear = stems.flatMap((stem, i) => stem.riser === riser && stem.link === 'rear' && stem.group !== 'brake' ? [i] : []);
+        const own = stems.flatMap((stem, i) => (stem.riser === riser && !controlGroups.has(stem.group) ? [i] : []));
+        const front = own.filter(i => stems[i].anchor[1] > 0);
+        const rear = own.filter(i => stems[i].anchor[1] < 0);
         const f = mean(bottom, front);
         const r = mean(bottom, rear);
         poses[riser] = {
@@ -703,14 +806,16 @@
       let closest = Infinity;
       for (let a = 0; a < list.length; a++) {
         for (let b = a + 1; b < list.length; b++) {
-          const sibling = zone === 'upper' && list[a].stem === list[b].stem;
+          const sibling = zone === 'upper'
+            ? list[a].stemIndexes.some(i => list[b].stemIndexes.includes(i))
+            : list[a].leaves.some(id => list[b].leaves.includes(id));
           let total = 0;
           let previous = null;
           for (let k = 0; k < configs.length; k++) {
             const dx = configs[k][b][0] - configs[k][a][0];
             const dz = configs[k][b][1] - configs[k][a][1];
             const distance = Math.hypot(dx, dz);
-            if (!sibling || times[k] > ZONES.upper[0]) closest = Math.min(closest, distance);
+            if (!sibling || (zone === 'upper' ? times[k] > ZONES.upper[0] : times[k] < ZONES.lower[1])) closest = Math.min(closest, distance);
             const angle = Math.atan2(dz, dx);
             if (previous !== null) {
               let step = angle - previous;
@@ -729,15 +834,14 @@
       return a.length === 2 && b.length === 2 && a.every(id => b.includes(id));
     }
 
-    const cascadeKeys = new Set(stems.map(stem => [...stem.leaves].sort().join(',')));
+    const cascadeKeys = new Set([...stems, ...leaves].filter(strand => strand.paths.length > 1).map(strand => [...strand.paths].sort().join(',')));
 
     function leafSet(zone, list) {
-      const ids = zone === 'upper' ? list.map(i => leaves[i].id) : list.flatMap(i => stems[i].leaves);
-      return ids.sort();
+      return list.flatMap(i => strands[zone][i].paths).sort();
     }
 
     function riserOfSet(set) {
-      const risers = new Set(set.map(id => leaves[leafIndex.get(id)].riser));
+      const risers = new Set(set.map(id => paths[pathIndex.get(id)].riser));
       return risers.size === 1 ? [...risers][0] : 'mixed';
     }
 
@@ -1232,7 +1336,7 @@
     function describe(op) {
       const names = { canopy: 'Canopy', rig: 'Rig', left: 'Left riser', right: 'Right riser' };
       const name = names[op.body] ?? op.body;
-      const other = op.body === 'canopy' ? 'rig' : op.body === 'rig' ? 'canopy' : null;
+      const other = merges && op.kind === 'flip' ? null : op.body === 'canopy' ? 'rig' : op.body === 'rig' ? 'canopy' : null;
       if (op.kind === 'twist') {
         const way = turn => (turn > 0 ? 'clockwise' : 'counterclockwise');
         const text = name + ' twist ' + way(op.halfTurns) + ' ' + Math.abs(op.halfTurns) * 180 + '°';
@@ -1245,10 +1349,10 @@
       }
       if (op.kind === 'block') {
         const set = new Set(op.set);
-        const of = filter => leaves.filter(filter).map(leaf => leaf.id);
+        const of = filter => paths.filter(filter).map(path => path.id);
         const same = list => list.length === set.size && list.every(id => set.has(id));
-        const undoer = same(of(leaf => leaf.riser === 'left')) ? ['Left block', 'left riser']
-          : same(of(leaf => leaf.riser === 'right')) ? ['Right block', 'right riser']
+        const undoer = same(of(path => path.riser === 'left')) ? ['Left block', 'left riser']
+          : same(of(path => path.riser === 'right')) ? ['Right block', 'right riser']
           : same(of(() => true)) ? ['All lines', 'rig']
           : [op.set.length + ' lines (' + [...op.set].sort()[0] + '…)', null];
         const way = op.turns > 0 ? 'clockwise' : 'counterclockwise';
@@ -1357,21 +1461,21 @@
         (op.kind === 'twist' && Number.isInteger(op.halfTurns) && op.halfTurns !== 0) ||
         (op.kind === 'flip' && ['x', 'z'].includes(op.axis) && Number.isInteger(op.turns) && op.turns !== 0) ||
         (op.kind === 'block' && Number.isInteger(op.turns) && op.turns !== 0 && Array.isArray(op.set) && op.set.length > 1 &&
-          op.set.every(id => zoneOf(id) === 'upper')) ||
+          op.set.every(id => pathIndex.has(id))) ||
         (op.kind === 'pass' && Number.isInteger(op.turns) && op.turns !== 0 && (op.mode === 'split'
           ? Array.isArray(op.lines) && op.lines.length > 0 && op.lines.every(id => zoneOf(id) === op.zone)
           : [...op.entry, ...op.exit].length === 4 && [...op.entry, ...op.exit].every(id => zoneOf(id) === op.zone)))));
     }
 
     return {
-      config, canopyFrame, lineZones, stems, leaves, groups: config.groups, zones: ZONES, forkT: T_FORK,
+      config, canopyFrame, lineZones, stems, leaves, paths, groups: config.groups, zones: ZONES, forkT: T_FORK, rogalloPoint,
       canopyPoint, initialState, motionBody, zoneOf, strand, lineRange, twistPreview,
       addTwist, addFlip, addPass, validatePass, passCut, evaluate, sectionAt, windings, measure, describe, validState,
       simplify, tidy, randomTangle, actionGuide, levels: LEVELS,
     };
   }
 
-  const api = { TAU, canopyPoint, horizon150, davinciComma110, canopies, createModel };
+  const api = { TAU, canopyPoint, rogalloPoint, horizon150, davinciComma110, beamer3, canopies, createModel };
   global.UntanglerTopology = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

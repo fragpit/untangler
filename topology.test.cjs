@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { createModel, horizon150, davinciComma110 } = require('./topology.js');
+const { createModel, horizon150, davinciComma110, beamer3 } = require('./topology.js');
 
 const model = createModel(horizon150());
 function oracleFor(model) {
@@ -38,7 +38,7 @@ function pairsOf(ids) {
 
 function randomSequence(model, random) {
   const pick = list => list[Math.floor(random() * list.length)];
-  const detachable = !model.config.singleRiser;
+  const detachable = !model.config.singleRiser && !model.config.fixedRisers;
   const state = model.initialState(random() < 0.5);
   const steps = 1 + Math.floor(random() * 6);
   for (let step = 0; step < steps; step++) {
@@ -193,21 +193,82 @@ test('a round reserve keeps relative motion: rig and canopy flips through the ce
   }
 });
 
-function netWindings(state) {
-  const turns = model.windings(state);
+function netWindings(state, item = model) {
+  const turns = item.windings(state);
+  const key = (a, b) => (a < b ? a + '|' + b : b + '|' + a);
   const net = new Map();
-  for (let a = 0; a < model.leaves.length; a++) {
-    for (let b = a + 1; b < model.leaves.length; b++) {
-      const [x, y] = [model.leaves[a], model.leaves[b]];
-      if (x.stem === y.stem) continue;
-      const upperKey = x.id < y.id ? x.id + '|' + y.id : y.id + '|' + x.id;
-      const lowerKey = x.stem < y.stem ? x.stem + '|' + y.stem : y.stem + '|' + x.stem;
-      const value = (turns.lower.get(lowerKey) ?? 0) + (turns.upper.get(upperKey) ?? 0);
-      if (Math.abs(value) > 1e-9) net.set(upperKey, value);
+  for (let a = 0; a < item.paths.length; a++) {
+    for (let b = a + 1; b < item.paths.length; b++) {
+      const [x, y] = [item.paths[a], item.paths[b]];
+      if (x.stem === y.stem || x.leaf === y.leaf) continue;
+      const lower = turns.lower.get(key(item.stems[x.stem].id, item.stems[y.stem].id)) ?? 0;
+      const upper = turns.upper.get(key(item.leaves[x.leaf].id, item.leaves[y.leaf].id)) ?? 0;
+      if (Math.abs(lower + upper) > 1e-9) net.set(key(x.id, y.id), lower + upper);
     }
   }
   return net;
 }
+
+test('a Rogallo whose middle lines join branches from both risers winds as the operations say', () => {
+  const beamer = createModel(beamer3());
+  const check = oracleFor(beamer);
+  check(beamer.initialState(), 'beamer canonical');
+  assert.equal(beamer.leaves.filter(leaf => leaf.stemIds.length === 2).length, 9);
+  assert.equal(beamer.paths.length, 38);
+  for (const seed of [5, 17, 42]) {
+    let value = seed;
+    const random = () => (value = (value * 16807) % 2147483647) / 2147483647;
+    for (let run = 0; run < 40; run++) {
+      const state = randomSequence(beamer, random);
+      assert.equal(state.connected, true);
+      check(state, `beamer seed ${seed} run ${run} ` + state.ops.map(beamer.describe).join(', '));
+    }
+  }
+});
+
+test('simplifying a Rogallo list never changes how separate paths wind around each other', () => {
+  for (const item of [createModel(beamer3()), createModel(davinciComma110())]) {
+    let value = 13;
+    const random = () => (value = (value * 16807) % 2147483647) / 2147483647;
+    const pick = list => list[Math.floor(random() * list.length)];
+    for (let run = 0; run < 40; run++) {
+      const state = item.initialState();
+      const expected = new Map();
+      for (let step = 0; step < 6; step++) {
+        const alone = item.initialState();
+        const object = pick(['canopy', 'risers']);
+        const kind = random();
+        const zone = pick(item.lineZones);
+        const pool = (zone === 'lower' ? item.stems : item.leaves).map(line => line.id);
+        const range = item.lineRange(zone);
+        const request = { object, entry: [pick(pool), pick(pool)], exit: [pick(pool), pick(pool)], t: range.min + random() * (range.max - range.min) };
+        const twist = pick([-2, 2, 4]);
+        const axis = pick(['x', 'z']);
+        const turns = pick([-1, 1]);
+        for (const target of [state, alone]) {
+          if (kind < 0.3) item.addTwist(target, object, twist);
+          else if (kind < 0.6) item.addFlip(target, object, axis, turns);
+          else item.addPass(target, request);
+        }
+        for (const [key, net] of netWindings(alone, item)) expected.set(key, (expected.get(key) ?? 0) + net);
+        const actual = netWindings(state, item);
+        for (const key of new Set([...expected.keys(), ...actual.keys()])) {
+          assert.ok(Math.abs((expected.get(key) ?? 0) - (actual.get(key) ?? 0)) < 1e-9,
+            `${item.config.id} run ${run} step ${step} ${key}: ${state.ops.map(item.describe).join(', ')}`);
+        }
+      }
+    }
+  }
+});
+
+test('the two branches of a middle line wound around each other are not a tangle', () => {
+  const beamer = createModel(beamer3());
+  const state = beamer.initialState();
+  beamer.addPass(state, { object: 'risers', mode: 'split', lines: ['L-M5', 'R-M5'], reverse: false, t: 0.2 });
+  const pair = beamer.paths.filter(path => path.id.startsWith('M5/')).map(path => path.id).sort().join(',');
+  assert.ok(state.ops.every(op => op.kind !== 'block' || op.set.join(',') !== pair));
+  assert.ok(!netWindings(state, beamer).has(pair.replace(',', '|')));
+});
 
 test('simplifying the list never changes how lines from different cascades wind around each other', () => {
   let seed = 31;

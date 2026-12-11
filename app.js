@@ -31,7 +31,7 @@
     try { localStorage.setItem(canopyKey, canopySelect.value); } catch {}
     window.location.search = '';
   });
-  if (model.config.singleRiser) {
+  if (model.config.singleRiser || model.config.fixedRisers) {
     for (const element of document.querySelectorAll('[data-object="left"], [data-object="right"], .connection-control')) element.hidden = true;
   }
   if (!model.config.rowSpacing) document.querySelector('.row-spacing').hidden = true;
@@ -187,11 +187,11 @@
       appendOptions(group.label, group.color, model.stems.filter(stem => stem.group === key));
     }
   } else {
-    const lowerGroups = { AB: 'Lower A/B lines', CD: 'Lower C/D lines', brake: 'Lower brake lines' };
-    for (const [key, label] of Object.entries(lowerGroups)) {
-      appendOptions(label, '--line-lower', model.stems.filter(stem => stem.group === key));
+    const colorLower = Boolean(model.config.colorLower);
+    for (const [key, label] of Object.entries(model.config.lowerGroups)) {
+      appendOptions(label, colorLower ? model.groups[key].color : '--line-lower', model.stems.filter(stem => stem.group === key));
     }
-    appendLegend('Lower lines', '--line-lower');
+    if (!colorLower) appendLegend('Lower lines', '--line-lower');
     for (const [key, group] of Object.entries(model.groups)) {
       appendLegend(group.label, group.color);
       appendOptions('Upper ' + group.label, group.color, model.leaves.filter(leaf => leaf.group === key));
