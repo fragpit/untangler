@@ -157,7 +157,14 @@ body.scene-expanded { overflow: hidden; }
   color: inherit; border: 0; border-radius: 5px; background: transparent; display: flex; align-items: center;
   justify-content: center; gap: 5px; padding: 6px 8px; min-height: 29px; font-size: 12px; white-space: nowrap;
 }
-.scene-modes button svg, #fullscreen svg, #theme svg {
+.clear-selection {
+  position: absolute; top: calc(100% + 6px); left: 0; display: flex; align-items: center; gap: 5px;
+  padding: 6px 10px 6px 8px; min-height: 31px; border: 1px solid var(--scene-border); border-radius: 8px;
+  background: var(--scene-overlay); color: var(--scene-ink); font-size: 12px; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.clear-selection:hover { background: var(--scene-hover); }
+.scene-modes button svg, .clear-selection svg, #fullscreen svg, #theme svg {
   width: 15px; height: 15px; fill: none; stroke: currentColor;
   stroke-width: 1.35; stroke-linecap: round; stroke-linejoin: round;
 }

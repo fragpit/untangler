@@ -50,6 +50,7 @@
   const swapButton = byId('swap');
   const clearButton = byId('clear-gaps');
   const resetButton = byId('reset');
+  const clearSelectionButton = byId('clear-selection');
   const undoButton = byId('undo');
   const redoButton = byId('redo');
   const randomButton = byId('random');
@@ -396,6 +397,8 @@
   function setInspectedLines(ids) {
     inspectedLines = ids;
     scene.setInspected(inspectedLines);
+    clearSelectionButton.hidden = inspectedLines.length === 0;
+    byId('clear-selection-label').textContent = 'Clear selection (' + inspectedLines.length + ')';
     updateHistory();
   }
 
@@ -687,6 +690,8 @@
       undo();
     }
   });
+
+  clearSelectionButton.addEventListener('click', () => setInspectedLines([]));
 
   resetButton.addEventListener('click', () => {
     gesture = null;
