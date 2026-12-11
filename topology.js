@@ -74,7 +74,7 @@
       lowerGroups: { AB: 'Lower A/B lines', CD: 'Lower C/D lines', brake: 'Lower brake lines' },
       meta: {
         maker: 'Performance Designs', type: '7-cell canopy', name: 'PD Horizon 150', shape: 'wing',
-        chart: { label: 'PD line trim chart', href: 'Докс/PD_Horizon_120-150_Line_Trim_Chart.pdf' },
+        chart: { label: 'PD line trim chart', href: 'docs/PD_Horizon_120-150_Line_Trim_Chart.pdf' },
         note: 'Training model based on the HZ-150 line trim chart. Canopy shape and cascade junction heights are schematic.',
       },
       riserPose: { left: [-riserX, -2.85, 0], right: [riserX, -2.85, 0] },
@@ -130,7 +130,7 @@
       id: 'comma110', groups, stems, leaves, mirroredPairs, singleRiser: true, cascades: false,
       meta: {
         maker: 'Davinci', type: 'Round reserve, 16 gores', name: 'Davinci Comma 110', shape: 'round',
-        chart: { label: 'Comma manual', href: 'Докс/Davinci_Comma_Rescue_Manual.pdf' },
+        chart: { label: 'Comma manual', href: 'docs/Davinci_Comma_Rescue_Manual.pdf' },
         note: 'Training model based on the Comma 110 user manual: 16 gores, 6.10 m lines, a pulled down apex and a single riser. Canopy shape is schematic.',
       },
       round: { count, skirtRadius, apexDrop, unit },
@@ -209,7 +209,7 @@
       lowerGroups: { middle: 'Lower middle lines', wing: 'Lower wing lines', brake: 'Lower brake lines' },
       meta: {
         maker: 'High Adventure', type: 'Rogallo reserve, 18 panels', name: 'Beamer 3', shape: 'rogallo',
-        chart: { label: 'Beamer 3 manual', href: 'Докс/Beamer_3_manual_en.pdf' },
+        chart: { label: 'Beamer 3 manual', href: 'docs/Beamer_3_manual_en.pdf' },
         note: 'Training model based on the Beamer 3 manual: two risers joined by a cord, middle lines 9x2 joining above the risers, 9 wing lines and a brake line per side. Lengths and canopy shape are schematic.',
       },
       rogallo: shape,
@@ -574,19 +574,47 @@
       return { point: from, dir: [to[0] - from[0], to[1] - from[1]] };
     }
 
+    function gapPoint(cfg, zone, pair) {
+      const [a, b] = pair.map(id => cfg[indexOf[zone].get(id)]);
+      return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    }
+
+    function sideSign(dir, offset) {
+      const length = Math.hypot(dir[0], dir[1]);
+      const side = cross(dir, offset);
+      if (Math.abs(side) > 1e-9 * Math.max(length, 1)) return Math.sign(side);
+      return dir[0] < -1e-9 || (Math.abs(dir[0]) <= 1e-9 && dir[1] < 0) ? -1 : 1;
+    }
+
+    /** Returns the bend of a pass through a middle gap, or null when the path is straight. */
+    function passBend(op, cfg, zone) {
+      if (!op.via) return null;
+      const [from, via, to] = [op.entry, op.via, op.exit].map(pair => gapPoint(cfg, zone, pair));
+      const u = [via[0] - from[0], via[1] - from[1]];
+      const v = [to[0] - via[0], to[1] - via[1]];
+      const bend = cross(u, v);
+      if (Math.abs(bend) <= 1e-6 * Math.hypot(...u) * Math.hypot(...v)) return null;
+      return { from, via, to, u, v, left: bend > 0 };
+    }
+
+    function bendSide(bend, point) {
+      const offset = [point[0] - bend.via[0], point[1] - bend.via[1]];
+      const first = sideSign(bend.u, offset) > 0;
+      const second = sideSign(bend.v, offset) > 0;
+      return (bend.left ? first && second : first || second) ? 1 : -1;
+    }
+
     function clustersFor(op, cfg) {
       if (op.mode === 'split') {
         const { plus, minus } = splitMembers(op);
         return [{ members: plus, sign: 1 }, { members: minus, sign: -1 }];
       }
+      const bend = passBend(op, cfg, op.zone);
       const { point, dir } = cutLine(op, cfg, op.zone);
       const plus = [];
       const minus = [];
-      const length = Math.hypot(dir[0], dir[1]);
-      const mirrored = dir[0] < -1e-9 || (Math.abs(dir[0]) <= 1e-9 && dir[1] < 0);
       for (const i of members(op.body, op.zone)) {
-        let side = cross(dir, [cfg[i][0] - point[0], cfg[i][1] - point[1]]);
-        if (Math.abs(side) <= 1e-9 * Math.max(length, 1)) side = mirrored ? -1 : 1;
+        const side = bend ? bendSide(bend, cfg[i]) : sideSign(dir, [cfg[i][0] - point[0], cfg[i][1] - point[1]]);
         (side > 0 ? plus : minus).push(i);
       }
       return [{ members: plus, sign: 1 }, { members: minus, sign: -1 }];
@@ -604,9 +632,9 @@
         });
       }
       const inner = clamp((s - 0.15) / 0.7, 0, 1);
-      const shrink = pinchOf(inner);
-      const turn = smooth(clamp((inner - 0.15) / 0.7, 0, 1));
       if (op.kind === 'block') {
+        const shrink = pinchOf(inner);
+        const turn = smooth(clamp((inner - 0.15) / 0.7, 0, 1));
         const list = op.clusters[0].members;
         if (list.length < 2) return;
         const center = centroid(cfg, list);
@@ -614,7 +642,19 @@
         transform(cfg, list, center, TAU * op.turns * turn, 1 - (1 - scale) * shrink);
         return;
       }
-      const { point, dir } = cutLine(op, cfg, zone);
+      let point;
+      let dir;
+      let shrink = pinchOf(inner);
+      let turn = smooth(clamp((inner - 0.15) / 0.7, 0, 1));
+      const slide = slideOut(op, cfg, zone);
+      if (slide) {
+        const out = smooth(clamp(inner / 0.2, 0, 1)) - smooth(clamp((inner - 0.8) / 0.2, 0, 1));
+        for (const i of slide.members) cfg[i] = [cfg[i][0] + slide.shift[0] * out, cfg[i][1] + slide.shift[1] * out];
+        const core = clamp((inner - 0.2) / 0.6, 0, 1);
+        shrink = pinchOf(core);
+        turn = smooth(clamp((core - 0.15) / 0.7, 0, 1));
+        ({ point, dir } = slide.line);
+      } else ({ point, dir } = cutLine(op, cfg, zone));
       const length = Math.hypot(dir[0], dir[1]) || 1;
       const bodyList = members(op.body, zone);
       const normal = [-dir[1] / length, dir[0] / length];
@@ -632,6 +672,37 @@
       for (const { cluster, center, scale } of moves) {
         transform(cfg, cluster.members, center, cluster.sign * TAU * op.turns * turn, 1 - (1 - scale) * shrink);
       }
+    }
+
+    /**
+     * Plans how the lines inside the bend of a pass slide out through its open side, so
+     * that a straight line separates both sides before they turn. The inside of the bend
+     * is a convex wedge; moving its lines along the wedge bisector keeps them in it.
+     */
+    function slideOut(op, cfg, zone) {
+      if (op.kind !== 'pass') return null;
+      const bend = passBend(op, cfg, zone);
+      if (!bend) return null;
+      const inside = op.clusters.find(cluster => cluster.sign === (bend.left ? 1 : -1));
+      const outside = op.clusters.find(cluster => cluster !== inside);
+      if (!inside.members.length || !outside.members.length) return null;
+      const unit = d => {
+        const length = Math.hypot(d[0], d[1]) || 1;
+        return [d[0] / length, d[1] / length];
+      };
+      const a = unit([bend.from[0] - bend.via[0], bend.from[1] - bend.via[1]]);
+      const b = unit([bend.to[0] - bend.via[0], bend.to[1] - bend.via[1]]);
+      const w = unit([a[0] + b[0], a[1] + b[1]]);
+      const along = i => cfg[i][0] * w[0] + cfg[i][1] * w[1];
+      const front = Math.max(...outside.members.map(along));
+      const margin = 0.12 * extent(cfg).size;
+      const distance = Math.max(0, front + margin - Math.min(...inside.members.map(along)));
+      const cut = front + margin / 2;
+      return {
+        members: inside.members,
+        shift: [w[0] * distance, w[1] * distance],
+        line: { point: [w[0] * cut, w[1] * cut], dir: [inside.sign * w[1], -inside.sign * w[0]] },
+      };
     }
 
     function inputConfig(ops, zone, t) {

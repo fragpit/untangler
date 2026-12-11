@@ -15,8 +15,8 @@
   (`canopyScale` в `horizon150()`), ранец и свободники - в прежнем размере.
   Хорда купола, от ряда A до строп управления, дополнительно растянута в 1.36
   раза (`canopyChord`), чтобы ряды строп не сливались.
-  [PD Horizon 120-150 Line Trim Chart](Докс/PD_Horizon_120-150_Line_Trim_Chart.pdf)
-- Все скачанные PDF сохраняй в `Докс/`.
+  [PD Horizon 120-150 Line Trim Chart](docs/PD_Horizon_120-150_Line_Trim_Chart.pdf)
+- Все скачанные PDF сохраняй в `docs/`.
 - Обычный запуск - открыть [index.html](index.html) напрямую через `file://`.
   Сохраняй работу без сервера, сборки и сетевых зависимостей. Three.js лежит в
   `vendor/`.
@@ -244,7 +244,7 @@
   удаляет превью ветки при её удалении или закрытии pull request, вручную - с
   именем ветки. Ему нужны секреты `CF_ACCOUNT_ID`, `CF_PAGES_API_TOKEN`
   (Cloudflare Pages Edit) и переменная `CF_PAGES_CLEANUP_ENABLED=true`.
-- Папка `Докс/` с чужими PDF не публикуется и не коммитится.
+- Папка `docs/` с чужими PDF не публикуется и не коммитится.
 
 ## Код и проверки
 
