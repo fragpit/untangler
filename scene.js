@@ -1,7 +1,7 @@
 function createUntanglerScene(host, model) {
   const {
-    AmbientLight, BoxGeometry, BufferGeometry, CatmullRomCurve3, Color, ConeGeometry,
-    DirectionalLight, DoubleSide, GridHelper, Group, HemisphereLight,
+    AmbientLight, BoxGeometry, BufferGeometry, CatmullRomCurve3, Color, ConeGeometry, CustomBlending,
+    DirectionalLight, DoubleSide, GreaterDepth, GridHelper, Group, HemisphereLight,
     Line, LineBasicMaterial, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial,
     OrthographicCamera, Quaternion, Raycaster, Scene, SphereGeometry, Spherical, TorusGeometry,
     TubeGeometry, Vector2, Vector3, WebGLRenderer,
@@ -305,7 +305,9 @@ function createUntanglerScene(host, model) {
     markers.set(leaf.id, marker);
   }
 
-  const cutMaterial = new MeshBasicMaterial({ depthTest: false, transparent: true });
+  const drawOrder = { hiddenArrow: 1, arrow: 2, lines: 3 };
+  const cutMaterial = new MeshBasicMaterial();
+  const hiddenCutMaterial = new MeshBasicMaterial({ blending: CustomBlending, opacity: 0.35, depthFunc: GreaterDepth, depthWrite: false });
   const arrowSize = { line: 0.024, radius: 0.1, length: 0.38 };
   const cut = new Group();
   cut.visible = false;
@@ -383,6 +385,7 @@ function createUntanglerScene(host, model) {
       } else {
         const highlight = new Mesh(new TubeGeometry(curve, curve.points.length, 0.023, 6, false), new MeshBasicMaterial({ color }));
         highlight.userData.curve = curve;
+        highlight.renderOrder = drawOrder.lines;
         scene.add(highlight);
         highlights.set(id, highlight);
       }
@@ -403,7 +406,9 @@ function createUntanglerScene(host, model) {
         const points = (curves.get(id)?.points ?? []).filter(point => point.y >= low - margin && point.y <= high + margin);
         if (points.length < 2) continue;
         const curve = new CatmullRomCurve3(points);
-        knotGroup.add(new Mesh(new TubeGeometry(curve, points.length * 2, 0.026, 6, false), new MeshBasicMaterial({ color: selectionColors[index] })));
+        const tube = new Mesh(new TubeGeometry(curve, points.length * 2, 0.026, 6, false), new MeshBasicMaterial({ color: selectionColors[index] }));
+        tube.renderOrder = drawOrder.lines;
+        knotGroup.add(tube);
       }
     }
   }
@@ -511,11 +516,28 @@ function createUntanglerScene(host, model) {
     render();
   }
 
-  function setCut(points) {
+  function clearArrow() {
     for (const child of [...cut.children]) {
       child.geometry.dispose();
       cut.remove(child);
     }
+  }
+
+  function addArrow(line, base, direction, headLength) {
+    const cone = new ConeGeometry(arrowSize.radius, headLength, 16);
+    cone.applyQuaternion(new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), direction));
+    cone.translate(...base.clone().addScaledVector(direction, headLength / 2).toArray());
+    for (const geometry of [line, cone]) {
+      for (const [material, order] of [[hiddenCutMaterial, drawOrder.hiddenArrow], [cutMaterial, drawOrder.arrow]]) {
+        const mesh = new Mesh(geometry, material);
+        mesh.renderOrder = order;
+        cut.add(mesh);
+      }
+    }
+  }
+
+  function setCut(points) {
+    clearArrow();
     cut.visible = Boolean(points);
     if (points) {
       const path = points.map(toVector);
@@ -525,23 +547,13 @@ function createUntanglerScene(host, model) {
       direction.normalize();
       const base = to.clone().addScaledVector(direction, -headLength);
       const curve = new CatmullRomCurve3([...path.slice(0, -1), base], false, 'catmullrom', 0.1);
-      const tube = new Mesh(new TubeGeometry(curve, 12 * path.length, arrowSize.line, 8, false), cutMaterial);
-      const head = new Mesh(new ConeGeometry(arrowSize.radius, headLength, 16), cutMaterial);
-      head.position.copy(base).addScaledVector(direction, headLength / 2);
-      head.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), direction);
-      for (const mesh of [tube, head]) {
-        mesh.renderOrder = 3;
-        cut.add(mesh);
-      }
+      addArrow(new TubeGeometry(curve, 12 * path.length, arrowSize.line, 8, false), base, direction, headLength);
     }
     render();
   }
 
   function setArc(arc) {
-    for (const child of [...cut.children]) {
-      child.geometry.dispose();
-      cut.remove(child);
-    }
+    clearArrow();
     cut.visible = Boolean(arc);
     if (arc) {
       const center = toVector(arc.center);
@@ -557,14 +569,7 @@ function createUntanglerScene(host, model) {
       const headLength = arrowSize.length;
       const base = tip.clone().addScaledVector(direction, -headLength);
       points[points.length - 1] = base;
-      const tube = new Mesh(new TubeGeometry(new CatmullRomCurve3(points), 64, arrowSize.line, 8, false), cutMaterial);
-      const head = new Mesh(new ConeGeometry(arrowSize.radius, headLength, 16), cutMaterial);
-      head.position.copy(base).addScaledVector(direction, headLength / 2);
-      head.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), direction);
-      for (const mesh of [tube, head]) {
-        mesh.renderOrder = 3;
-        cut.add(mesh);
-      }
+      addArrow(new TubeGeometry(new CatmullRomCurve3(points), 64, arrowSize.line, 8, false), base, direction, headLength);
     }
     render();
   }
@@ -600,7 +605,7 @@ function createUntanglerScene(host, model) {
     objectTint.set(color('--focus'));
     updateObjectHighlight();
     floor.material.color.set(color('--grid-line'));
-    cutMaterial.color.set(color('--arrow'));
+    for (const material of [cutMaterial, hiddenCutMaterial]) material.color.set(color('--arrow'));
     for (const thread of threads.values()) thread.material.color.set(color(thread.userData.colorToken));
     for (const [id, marker] of markers) marker.material.color.copy(threads.get(id).material.color);
     updateHighlights();

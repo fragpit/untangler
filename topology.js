@@ -9,6 +9,7 @@
   const BASE_SAMPLES = 100;
   const DIVISION_SAMPLES = 12;
   const ARROW_MARGIN = 4;
+  const ARC_MARGIN = { whole: 1.6, riser: 0.6 };
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
   const smooth = x => x * x * (3 - 2 * x);
   const lerp = (a, b, t) => a + (b - a) * t;
@@ -1219,7 +1220,7 @@
       if (op.kind === 'twist') {
         const center = bboxCenter(cfg, bodyList);
         guide.first = ids(bodyList);
-        guide.arc = { center: world(center), radius: radius(cfg, bodyList, center) + 0.25, clockwise: op.halfTurns > 0 };
+        guide.arc = { center: world(center), radius: radius(cfg, bodyList, center) + (isWhole(op.body) ? ARC_MARGIN.whole : ARC_MARGIN.riser), clockwise: op.halfTurns > 0 };
         return guide;
       }
       if (op.kind === 'pass') guide.sides = placed.clusters.map(cluster => ids(cluster.members)).sort((a, b) => a.length - b.length);
