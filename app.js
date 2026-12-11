@@ -51,6 +51,9 @@
   const clearButton = byId('clear-gaps');
   const resetButton = byId('reset');
   const clearSelectionButton = byId('clear-selection');
+  const guideNext = byId('guide-next');
+  const guidePlay = byId('guide-play');
+  const guideHide = byId('guide-hide');
   const undoButton = byId('undo');
   const redoButton = byId('redo');
   const randomButton = byId('random');
@@ -108,11 +111,29 @@
     }
   } catch {}
   let dirty = restored;
+  const historyKey = storageKey + '.history';
+  const historyLimit = 50;
+  let history = [];
+  let future = [];
+  try {
+    ({ past: history, future } = model.unpackHistory(JSON.parse(localStorage.getItem(historyKey))));
+  } catch {}
   function save() {
     try {
       if (dirty) localStorage.setItem(storageKey, JSON.stringify(state));
       else localStorage.removeItem(storageKey);
     } catch {}
+    try {
+      if (history.length || future.length) localStorage.setItem(historyKey, JSON.stringify(model.packHistory({ past: history, future })));
+      else localStorage.removeItem(historyKey);
+    } catch {
+      try { localStorage.removeItem(historyKey); } catch {}
+    }
+  }
+  function rememberState() {
+    history.push({ state: structuredClone(state), dirty });
+    future.length = 0;
+    if (history.length > historyLimit) history.shift();
   }
   window.addEventListener('pagehide', save);
 
@@ -147,6 +168,7 @@
     const steps = Math.min(20, Math.max(1, Number.parseInt(query.get('random'), 10) || 2));
     const seed = Number.parseInt(query.get('seed'), 10);
     const level = readLevel(query.get('level'));
+    rememberState();
     state = model.initialState(true);
     const made = model.randomTangle(state, steps, Number.isFinite(seed) ? seededRandom(seed) : Math.random, level);
     dirty = true;
@@ -165,8 +187,6 @@
   let gesture = null;
   let preview = null;
   let finishedMessage = sharedMessage;
-  const history = [];
-  const future = [];
 
   function appendLegend(label, color) {
     const item = document.createElement('span');
@@ -246,6 +266,7 @@
   let focusedStep = null;
 
   function focusStep(n) {
+    closeGuide();
     focusedStep = focusedStep === n ? null : n;
     if (focusedStep === null) syncGaps();
     updateControls();
@@ -343,46 +364,230 @@
     const request = passRequest();
     const complete = passMode === 'split' ? splitLines.length > 0 : slotOrder().every(slot => gaps[slot]);
     const error = complete ? model.validatePass(state, request) : null;
+    const plan = complete && !error && !animating ? model.passPreview(state, request) : null;
     passButton.disabled = animating || !complete || Boolean(error);
     const name = body() === 'rig' && !state.connected ? 'both risers' : bodyNames[body()];
     byId('pass-label').textContent = animating ? 'In progress…' : 'Pass ' + name + ' through';
+    scene.setFaded(plan && !focused && !guideStep ? plan.sides[1] : []);
     if (focused && !animating) {
       const guide = model.actionGuide(state, focused.action);
       scene.setSelection({ entry: guide.first, exit: guide.second });
       if (guide.arc) scene.setArc(guide.arc);
       else scene.setCut(guide.arrow);
-    } else scene.setCut(complete && !error && !animating ? model.passCut(state, request) : null);
+    } else if (guideStep && !animating) {
+      if (guideStep.arc) scene.setArc(guideStep.arc, true);
+      else scene.setCut(guideStep.arrow, true);
+    } else scene.setCut(plan?.arrow ?? null);
     if (!animating) {
       let message = 'Choose the entry and exit gaps.';
       if (passMode === 'split') {
         message = complete
-          ? error || request.lines.join(', ') + (request.lines.length === 1 ? ' stays' : ' stay') + ' on one side, every other line on the other. The arrow shows where and which way the body passes.'
+          ? error || request.lines.join(', ') + (request.lines.length === 1 ? ' stays' : ' stay') + ' on one side, every other line on the other. The red arrow shows where and which way the body passes.'
           : 'Choose the lines that stay on one side.';
       } else if (complete) {
         const middle = request.via ? ', middle ' + request.via.join('|') : '';
-        message = error || 'Entry ' + request.entry.join('|') + middle + ', exit ' + request.exit.join('|') + '. The arrow in the scene shows the path from the entry to the exit.';
+        message = error || 'Entry ' + request.entry.join('|') + middle + ', exit ' + request.exit.join('|') + '. The red arrow goes between ' +
+          bundleName(plan.sides[0]) + ' and ' + bundleName(plan.sides[1], true).replace(/^All the/, 'all the') + '.';
       } else if (gaps.some(Boolean)) message = 'Choose ' + slotOrder().filter(slot => !gaps[slot]).length + ' more line(s).';
       byId('pass-message').textContent = finishedMessage || message;
     }
     const count = state.ops.length;
     byId('pass-count').textContent = count
-      ? 'Tangled · ' + count + (count === 1 ? ' twist left' : ' twists left')
+      ? 'Tangled · ' + count + (count === 1 ? ' knot left' : ' knots left')
       : 'Untangled';
+    renderGuide();
     renderOpsList();
     updateHistory();
   }
 
+  let guideOn = false;
+  let guideStep = null;
+  let guideTimer = null;
+
+  function longArrow(points) {
+    if (points.length !== 2) return points;
+    const [from, to] = points;
+    const length = Math.hypot(...to.map((value, i) => value - from[i])) || 1;
+    const reach = Math.max(0.7, (4 - length) / 2) / length;
+    return [from.map((value, i) => value - (to[i] - value) * reach), to.map((value, i) => value + (value - from[i]) * reach)];
+  }
+
+  function findGuideStep() {
+    guideStep = guideOn ? model.nextStep(state) : null;
+    if (guideStep) {
+      const { arrow, arc } = model.actionGuide(state, guideStep.action);
+      Object.assign(guideStep, { arc, arrow: arrow && longArrow(arrow) });
+    }
+    scene.setKnot(guideStep);
+  }
+
+  function stopPlaying() {
+    clearTimeout(guideTimer);
+    guideTimer = null;
+  }
+
+  function openGuide() {
+    guideOn = true;
+    focusedStep = null;
+    syncGaps();
+    setInspectedLines([]);
+    findGuideStep();
+    updateControls();
+  }
+
+  function closeGuide() {
+    stopPlaying();
+    guideOn = false;
+    findGuideStep();
+  }
+
+  function bundleName(ids, rest) {
+    const lines = model.zoneOf(ids[0]) === 'lower' ? model.stems : model.leaves;
+    const inside = new Set(ids);
+    const same = list => list.length === inside.size && list.every(line => inside.has(line.id));
+    const count = ' (' + ids.length + ')';
+    if (same(lines)) return 'All lines' + count;
+    for (const side of ['left', 'right']) {
+      if (!model.config.singleRiser && same(lines.filter(line => line.riser === side))) return 'All ' + side + ' lines' + count;
+    }
+    const groups = [...new Set(lines.filter(line => inside.has(line.id)).map(line => line.group))];
+    if (same(lines.filter(line => groups.includes(line.group)))) {
+      const lower = model.config.lowerGroups;
+      return groups.map(key => (lower && lines === model.stems ? lower[key] : model.groups[key].label)).join(' + ') + count;
+    }
+    if (rest) return 'All the other lines' + count;
+    return ids.length <= 6 ? ids.join(', ') : ids.slice(0, 5).join(', ') + ' and ' + (ids.length - 5) + ' more';
+  }
+
+  function guideText(step) {
+    const { action } = step;
+    const name = { canopy: 'the canopy', rig: 'the rig', left: 'the left riser', right: 'the right riser' }[action.body];
+    const times = count => (count > 1 ? ', ' + count + ' times' : '');
+    const turns = step.turns === 0.5 ? 'half a turn' : step.turns === 1 ? 'one full turn' : step.turns + ' turns';
+    const look = step.kind === 'block' && step.second.length
+      ? 'The first bundle is twisted by ' + turns + '. The other lines are not twisted here.'
+      : step.second.length
+      ? 'Two bundles. Each is twisted by ' + turns + ', one clockwise, the other counterclockwise.'
+      : 'One bundle twisted by ' + turns + '.';
+    const why = {
+      twist: 'The rig or the canopy turned around.',
+      flip: 'The rig or the canopy ' + (step.axis === 'x' ? 'flipped' : 'rolled') + ' through the lines between these two bundles.',
+      pass: 'The rig or the canopy went through the gap between these two bundles.',
+      block: 'Half of an earlier knot: its other half is already gone or sits higher up.',
+    }[step.kind];
+    let move;
+    if (action.kind === 'twist') {
+      const turn = name + ' ' + (action.halfTurns > 0 ? 'clockwise' : 'counterclockwise') + ' by ' + Math.abs(action.halfTurns) * 180 + '°, seen from above';
+      move = ['left', 'right'].includes(action.body) && state.connected ? 'Unhook ' + name + ', turn it' + turn.slice(name.length) + ', and hook it back.' : 'Turn ' + turn + '.';
+    } else if (action.kind === 'flip') {
+      const forward = action.turns > 0;
+      move = (action.axis === 'x' ? 'Flip ' + name + (forward ? ' forward' : ' back') : 'Roll ' + name + (forward ? ' to the left' : ' to the right')) +
+        ' by a full turn' + times(Math.abs(action.turns)) + '.';
+    } else move = 'Pass ' + name + ' between the two bundles along the arrow' + times(Math.abs(action.turns)) + '.';
+    return { look, why, move };
+  }
+
+  function renderGuide() {
+    const tangled = state.ops.length > 0;
+    const playing = guideTimer !== null;
+    byId('guide-intro').hidden = Boolean(guideStep);
+    byId('guide-intro').textContent = !tangled
+      ? 'The lines are untangled. Make a random tangle and this guide will show how to clear it, knot by knot.'
+      : guideOn && !guideStep && !animating
+        ? 'No single move removes a knot here. Use Undo or try a move of your own.'
+        : 'Do not look at the whole tangle. Start at the rig and take only the first knot above it.';
+    byId('guide-step').hidden = !guideStep;
+    guideNext.disabled = animating || playing || !tangled || (guideOn && !guideStep);
+    byId('guide-next-label').textContent = guideStep ? 'Do this step' : 'Show the first knot';
+    guidePlay.disabled = !playing && (animating || !tangled || (guideOn && !guideStep));
+    guidePlay.textContent = playing ? 'Stop' : 'Play all steps';
+    guideHide.hidden = !guideOn || !tangled;
+    if (!guideStep) return;
+    const left = state.ops.length;
+    byId('guide-count').textContent = (guideStep.index ? 'Knot ' + (guideStep.index + 1) + ' from the rig' : 'The knot nearest to the rig') +
+      ' · ' + left + (left === 1 ? ' knot left' : ' knots left');
+    const text = guideText(guideStep);
+    byId('guide-look').textContent = text.look;
+    byId('guide-why').textContent = text.why;
+    byId('guide-do').textContent = text.move;
+    byId('guide-bundles').replaceChildren(...[guideStep.first, guideStep.second].filter(ids => ids.length).map((ids, index) => {
+      const item = document.createElement('li');
+      const label = document.createElement('span');
+      label.textContent = bundleName(ids, index === 1);
+      item.append(document.createElement('i'), label);
+      return item;
+    }));
+  }
+
+  function doGuideStep() {
+    if (animating || !guideStep) return;
+    if (gesture?.kind) {
+      stopPlaying();
+      return;
+    }
+    const { action, index } = guideStep;
+    const message = guideText(guideStep).move;
+    const knot = state.ops[index];
+    object = action.body === 'rig' ? 'risers' : action.body;
+    const turnsRig = knot.kind === 'twist' && action.body === 'rig' && knot.body === 'canopy' && knot.halfTurns % 2 === 0;
+    const shown = turnsRig ? { ...knot, body: 'rig', halfTurns: -knot.halfTurns } : { ...knot };
+    const ghost = { ...state, ops: state.ops.map(op => (op === knot ? shown : op)) };
+    const axis = action.kind === 'flip' ? new THREE.Vector3(action.axis === 'x' ? 1 : 0, 0, action.axis === 'z' ? 1 : 0) : null;
+    animate(1100, t => {
+      if (axis) scene.setTilt({ objects: tiltObjects(), axis, angle: action.turns * 2 * Math.PI * t });
+      if (knot.kind === 'twist') shown.angle = shown.halfTurns * Math.PI * (1 - t);
+      else shown.grow = Math.max(0.02, 1 - t);
+      scene.update(model.evaluate(ghost), state.connected);
+    }, () => {
+      scene.setTilt(null);
+      recordEdit();
+      model.applyStep(state, action);
+      finishedMessage = 'Done: ' + message;
+    });
+  }
+
+  function playNext() {
+    stopPlaying();
+    if (!guideOn || !guideStep) {
+      updateControls();
+      return;
+    }
+    guideTimer = setTimeout(doGuideStep, 2200);
+    updateControls();
+  }
+
+  guideNext.addEventListener('click', () => {
+    if (guideStep) doGuideStep();
+    else openGuide();
+  });
+  guidePlay.addEventListener('click', () => {
+    if (guideTimer !== null) {
+      stopPlaying();
+      updateControls();
+      return;
+    }
+    if (!guideOn) openGuide();
+    playNext();
+  });
+  guideHide.addEventListener('click', () => {
+    closeGuide();
+    updateControls();
+  });
+
   function refresh() {
     if (body() !== object && object !== 'risers' && object !== 'canopy') object = 'risers';
     show();
+    findGuideStep();
+    if (guideTimer !== null) {
+      playNext();
+      return;
+    }
     updateControls();
   }
 
   function recordEdit() {
     clearFocus();
-    history.push({ state: structuredClone(state), dirty });
-    future.length = 0;
-    if (history.length > 50) history.shift();
+    rememberState();
     dirty = true;
     finishedMessage = '';
     updateHistory();
@@ -609,6 +814,7 @@
 
   function undo() {
     if (animating || !history.length) return;
+    stopPlaying();
     gesture = null;
     preview = null;
     clearFocus();
@@ -620,6 +826,7 @@
   }
   function redo() {
     if (animating || !future.length) return;
+    stopPlaying();
     gesture = null;
     preview = null;
     clearFocus();
@@ -657,6 +864,8 @@
   byId('steps-plus').addEventListener('click', () => setRandomSteps(randomSteps + 1));
   randomButton.addEventListener('click', () => {
     if (animating) return;
+    stopPlaying();
+    updateControls();
     byId('copy-link').textContent = 'Copy link';
     setRandomSteps(randomSteps);
     randomDialog.returnValue = '';
@@ -694,6 +903,7 @@
   clearSelectionButton.addEventListener('click', () => setInspectedLines([]));
 
   resetButton.addEventListener('click', () => {
+    closeGuide();
     gesture = null;
     preview = null;
     recordEdit();

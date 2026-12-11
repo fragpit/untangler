@@ -305,7 +305,7 @@ function createUntanglerScene(host, model) {
     markers.set(leaf.id, marker);
   }
 
-  const cutMaterial = new MeshBasicMaterial({ depthTest: false, transparent: true, opacity: 0.85 });
+  const cutMaterial = new MeshBasicMaterial({ depthTest: false, transparent: true });
   const cut = new Group();
   cut.visible = false;
   scene.add(cut);
@@ -316,10 +316,16 @@ function createUntanglerScene(host, model) {
   const clickableLines = [...threads.values()];
   const curves = new Map();
   const highlights = new Map();
+  let knot = null;
+  let glide = null;
+  let ownAngle = null;
+  const knotGroup = new Group();
+  scene.add(knotGroup);
   let selectionColors = [];
   let inspectColor = '#ffffff';
   let inspected = [];
   let selection = { entry: [], exit: [] };
+  let faded = new Set();
   let hovering = null;
   let selectedObject = 'canopy';
   let connected = true;
@@ -355,7 +361,7 @@ function createUntanglerScene(host, model) {
     selection.entry.forEach(id => id && paint(id, selectionColors[0]));
     selection.exit.forEach(id => id && paint(id, selectionColors[1]));
     if (hovering && !colors.has(hovering)) paint(hovering, threads.get(hovering).material.color);
-    for (const [id, line] of threads) line.material.opacity = colors.has(id) ? 1 : 0.91;
+    for (const [id, line] of threads) line.material.opacity = colors.has(id) ? 1 : knot || faded.has(id) ? 0.2 : 0.91;
     for (const [id, mesh] of highlights) {
       if (colors.has(id)) continue;
       scene.remove(mesh);
@@ -380,6 +386,35 @@ function createUntanglerScene(host, model) {
         highlights.set(id, highlight);
       }
     }
+  }
+
+  function drawKnot() {
+    for (const mesh of [...knotGroup.children]) {
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+      knotGroup.remove(mesh);
+    }
+    if (!knot) return;
+    const [low, high] = marks[knot.index]?.range ?? knot.range;
+    const margin = (high - low) * 0.3;
+    for (const [index, ids] of [knot.first, knot.second].entries()) {
+      for (const id of ids) {
+        const points = (curves.get(id)?.points ?? []).filter(point => point.y >= low - margin && point.y <= high + margin);
+        if (points.length < 2) continue;
+        const curve = new CatmullRomCurve3(points);
+        knotGroup.add(new Mesh(new TubeGeometry(curve, points.length * 2, 0.026, 6, false), new MeshBasicMaterial({ color: selectionColors[index] })));
+      }
+    }
+  }
+
+  function setKnot(next) {
+    if (!knot && !next) return;
+    if (!knot) ownAngle = { theta: rotation.theta, phi: rotation.phi };
+    knot = next;
+    drawKnot();
+    updateHighlights();
+    glideToKnot();
+    render();
   }
 
   function placeBodies() {
@@ -452,6 +487,7 @@ function createUntanglerScene(host, model) {
       }
     }
     updateHighlights();
+    drawKnot();
     render();
   }
 
@@ -467,7 +503,14 @@ function createUntanglerScene(host, model) {
     render();
   }
 
-  function setCut(points) {
+  function setFaded(ids) {
+    if (!ids.length && !faded.size) return;
+    faded = new Set(ids.flatMap(id => [id, ...(stemBranches.get(id) ?? [])]));
+    updateHighlights();
+    render();
+  }
+
+  function setCut(points, bold = false) {
     for (const child of [...cut.children]) {
       child.geometry.dispose();
       cut.remove(child);
@@ -477,12 +520,12 @@ function createUntanglerScene(host, model) {
       const path = points.map(toVector);
       const to = path.at(-1);
       const direction = to.clone().sub(path.at(-2));
-      const headLength = Math.min(0.34, direction.length() * 0.35);
+      const headLength = bold ? 0.6 : Math.min(0.5, direction.length() * 0.35);
       direction.normalize();
       const base = to.clone().addScaledVector(direction, -headLength);
       const curve = new CatmullRomCurve3([...path.slice(0, -1), base], false, 'catmullrom', 0.1);
-      const tube = new Mesh(new TubeGeometry(curve, 12 * path.length, 0.018, 6, false), cutMaterial);
-      const head = new Mesh(new ConeGeometry(0.11, headLength, 16), cutMaterial);
+      const tube = new Mesh(new TubeGeometry(curve, 12 * path.length, bold ? 0.045 : 0.035, 8, false), cutMaterial);
+      const head = new Mesh(new ConeGeometry(bold ? 0.2 : 0.16, headLength, 16), cutMaterial);
       head.position.copy(base).addScaledVector(direction, headLength / 2);
       head.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), direction);
       for (const mesh of [tube, head]) {
@@ -493,7 +536,7 @@ function createUntanglerScene(host, model) {
     render();
   }
 
-  function setArc(arc) {
+  function setArc(arc, bold = false) {
     for (const child of [...cut.children]) {
       child.geometry.dispose();
       cut.remove(child);
@@ -510,11 +553,11 @@ function createUntanglerScene(host, model) {
       }
       const tip = points.at(-1);
       const direction = tip.clone().sub(points.at(-3)).normalize();
-      const headLength = 0.34;
+      const headLength = bold ? 0.5 : 0.34;
       const base = tip.clone().addScaledVector(direction, -headLength);
       points[points.length - 1] = base;
-      const tube = new Mesh(new TubeGeometry(new CatmullRomCurve3(points), 64, 0.022, 6, false), cutMaterial);
-      const head = new Mesh(new ConeGeometry(0.11, headLength, 16), cutMaterial);
+      const tube = new Mesh(new TubeGeometry(new CatmullRomCurve3(points), 64, bold ? 0.045 : 0.035, 8, false), cutMaterial);
+      const head = new Mesh(new ConeGeometry(bold ? 0.2 : 0.16, headLength, 16), cutMaterial);
       head.position.copy(base).addScaledVector(direction, headLength / 2);
       head.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), direction);
       for (const mesh of [tube, head]) {
@@ -556,10 +599,11 @@ function createUntanglerScene(host, model) {
     objectTint.set(color('--focus'));
     updateObjectHighlight();
     floor.material.color.set(color('--grid-line'));
-    cutMaterial.color.set(color('--focus'));
+    cutMaterial.color.set(color('--arrow'));
     for (const thread of threads.values()) thread.material.color.set(color(thread.userData.colorToken));
     for (const [id, marker] of markers) marker.material.color.copy(threads.get(id).material.color);
     updateHighlights();
+    drawKnot();
     render();
   }
 
@@ -602,6 +646,8 @@ function createUntanglerScene(host, model) {
       }
       const point = toVector(mark.position).project(camera);
       badge.textContent = mark.label;
+      badge.classList.toggle('is-next', knot?.index === index);
+      badge.classList.toggle('is-faded', Boolean(knot) && knot.index !== index);
       badge.style.left = ((point.x + 1) * width / 2) + 'px';
       badge.style.top = ((1 - point.y) * height / 2) + 'px';
       badge.hidden = Math.abs(point.x) > 0.95 || Math.abs(point.y) > 0.95;
@@ -628,12 +674,55 @@ function createUntanglerScene(host, model) {
     zoom = clamp(homeSpan / span, 0.42, 1);
   }
 
+  function stopGlide() {
+    cancelAnimationFrame(glide);
+    glide = null;
+  }
+
+  function sideTheta(arrow) {
+    const heading = Math.atan2(arrow.at(-1)[0] - arrow[0][0], arrow.at(-1)[2] - arrow[0][2]);
+    const offset = rotation.theta - heading;
+    const nearest = offset - Math.PI * Math.round(offset / Math.PI);
+    const least = Math.PI * 0.28;
+    return Math.abs(nearest) >= least ? rotation.theta : rotation.theta - nearest + (nearest < 0 ? -least : least);
+  }
+
+  function glideToKnot() {
+    stopGlide();
+    const from = { target: target.clone(), zoom, theta: rotation.theta, phi: rotation.phi };
+    frameSystem();
+    const to = { target: target.clone(), zoom, theta: rotation.theta, phi: rotation.phi };
+    if (knot) {
+      const bottom = poses.rig.position[1] - 1.4;
+      const top = knot.range[1] + 0.5;
+      to.target.y = (bottom + top) / 2;
+      to.zoom = clamp(homeSpan / (top - bottom), to.zoom, 2.1);
+      to.phi = Math.min(rotation.phi, Math.PI * 0.44);
+      if (knot.arrow) to.theta = sideTheta(knot.arrow);
+    } else if (ownAngle) Object.assign(to, ownAngle);
+    const length = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 600;
+    const start = performance.now();
+    const step = now => {
+      const t = length ? clamp((now - start) / length, 0, 1) : 1;
+      const eased = t * t * (3 - 2 * t);
+      target.lerpVectors(from.target, to.target, eased);
+      zoom = from.zoom + (to.zoom - from.zoom) * eased;
+      rotation.theta = from.theta + (to.theta - from.theta) * eased;
+      rotation.phi = from.phi + (to.phi - from.phi) * eased;
+      render();
+      glide = t < 1 ? requestAnimationFrame(step) : null;
+    };
+    step(start);
+  }
+
   function orientation(spherical) {
     const eye = new Vector3().setFromSpherical(spherical);
     return new Quaternion().setFromRotationMatrix(lookMatrix.lookAt(eye, new Vector3(), camera.up));
   }
 
   function setView(view) {
+    stopGlide();
+    ownAngle = null;
     frameSystem();
     if (view === 'top') rotation.set(25, 0.015, 0);
     else if (view === 'front') rotation.set(25, Math.PI / 2, 0);
@@ -642,6 +731,8 @@ function createUntanglerScene(host, model) {
   }
 
   function orbit(dx, dy) {
+    stopGlide();
+    ownAngle = null;
     const pivot = systemCenter();
     const before = orientation(rotation).invert();
     rotation.theta -= dx * 0.009;
@@ -663,11 +754,13 @@ function createUntanglerScene(host, model) {
   }
 
   function pan(dx, dy) {
+    stopGlide();
     target.sub(screenOffset(dx, dy));
     render();
   }
 
   function changeZoom(amount) {
+    stopGlide();
     const before = zoom;
     zoom = clamp(zoom * amount, 0.42, 4.5);
     const center = systemCenter();
@@ -727,7 +820,7 @@ function createUntanglerScene(host, model) {
 
   updateTheme();
   return {
-    canvas: renderer.domElement, update, setSelectedObject, setSelection, setInspected, setCanopyScale, setCut, setArc, setHover, setTilt, showAttachments,
+    canvas: renderer.domElement, update, setSelectedObject, setSelection, setFaded, setInspected, setCanopyScale, setCut, setArc, setKnot, setHover, setTilt, showAttachments,
     setView, setFramingAspect, orbit, screenOffset, screenAxes, pan, changeZoom, pickBody, pickLine, updateTheme,
   };
 }

@@ -42,6 +42,7 @@
   --line-first: #8f4d00;
   --line-second: #006b9a;
   --line-inspect: #6a9e00;
+  --arrow: #e0101f;
 }
 
 :root[data-theme="dark"] {
@@ -84,6 +85,7 @@
   --line-first: #ffe392;
   --line-second: #ace4ff;
   --line-inspect: #c8ff4a;
+  --arrow: #ff2d2d;
 }
 
 * { box-sizing: border-box; }
@@ -195,6 +197,8 @@ body.scene-expanded { overflow: hidden; }
   border-radius: 9px; padding: 1px 6px; font-size: 10.5px; font-weight: 700; white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+.op-badge.is-next { color: var(--paper); background: var(--focus); border-color: var(--focus); font-size: 12.5px; padding: 2px 8px; }
+.op-badge.is-faded { opacity: 0.35; }
 .riser-badge.is-selected { box-shadow: 0 0 0 1px var(--focus); }
 .riser-badge.left { color: var(--line-a); }
 .riser-badge.right { color: var(--line-b); }
@@ -274,6 +278,17 @@ select {
 .ops-list li.group.cancelled summary { color: var(--muted); text-decoration: line-through; }
 .ops-list li.group .ops-list { padding: 2px 4px 6px 12px; }
 .ops-list li.empty { grid-template-columns: 1fr; color: var(--muted); background: transparent; border-style: dashed; }
+.guide-count { margin: 0 0 8px; font-size: 12px; font-weight: 640; color: var(--focus); }
+.guide-facts { margin: 0 0 13px; display: grid; grid-template-columns: 34px 1fr; gap: 8px 8px; font-size: 13px; line-height: 1.45; }
+.guide-facts dt { color: var(--muted); font-size: 12px; }
+.guide-facts dd { margin: 0; min-width: 0; }
+.guide-do { font-weight: 640; }
+.guide-bundles { margin: 0 0 4px; padding: 0; list-style: none; display: grid; gap: 3px; }
+.guide-bundles li { display: grid; grid-template-columns: 10px 1fr; gap: 7px; align-items: baseline; }
+.guide-bundles i { width: 10px; height: 10px; border-radius: 50%; background: var(--line-first); }
+.guide-bundles li + li i { background: var(--line-second); }
+.guide-actions { display: flex; gap: 8px; margin-top: 8px; }
+.guide-actions .button { flex: 1; justify-content: center; }
 .primary-button {
   width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 9px 12px; min-height: 40px; background: var(--accent); color: #fff;

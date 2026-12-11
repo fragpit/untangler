@@ -7,6 +7,7 @@
   const SLAB_WIDTH = 0.05;
   const MAX_SLAB = 0.25;
   const BASE_SAMPLES = 100;
+  const DIVISION_SAMPLES = 12;
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
   const smooth = x => x * x * (3 - 2 * x);
   const lerp = (a, b, t) => a + (b - a) * t;
@@ -424,8 +425,8 @@
       return covered === set.length ? list : null;
     }
 
-    function frameConfig(ops, k, zone) {
-      const cfg = canonical(zone, REF[zone]);
+    function frameConfig(ops, k, zone, t = REF[zone]) {
+      const cfg = canonical(zone, t);
       for (let i = ops.length - 1; i > k; i--) if (ops[i].persist === 'below') applyTwist(ops[i], cfg, zone, 1);
       return cfg;
     }
@@ -620,6 +621,14 @@
       return [{ members: plus, sign: 1 }, { members: minus, sign: -1 }];
     }
 
+    /**
+     * Full turns a bundle gets, positive from x to z going up. A body that tumbles or goes
+     * through a gap drags its lines behind it, so each bundle winds against its side of the cut.
+     */
+    function bundleTurns(op, cluster) {
+      return op.kind === 'block' ? op.turns : -cluster.sign * op.turns;
+    }
+
     function applyPass(op, cfg, zone, s) {
       const morph = smooth(clamp(s / 0.15, 0, 1)) - smooth(clamp((s - 0.85) / 0.15, 0, 1));
       if (morph > 0) {
@@ -639,7 +648,7 @@
         if (list.length < 2) return;
         const center = centroid(cfg, list);
         const scale = Math.min(1, 0.4 * nearestOutside(cfg, list, center) / Math.max(radius(cfg, list, center), 1e-9));
-        transform(cfg, list, center, TAU * op.turns * turn, 1 - (1 - scale) * shrink);
+        transform(cfg, list, center, TAU * bundleTurns(op, op.clusters[0]) * turn, 1 - (1 - scale) * shrink);
         return;
       }
       let point;
@@ -670,7 +679,7 @@
         return { cluster, center, scale };
       });
       for (const { cluster, center, scale } of moves) {
-        transform(cfg, cluster.members, center, cluster.sign * TAU * op.turns * turn, 1 - (1 - scale) * shrink);
+        transform(cfg, cluster.members, center, TAU * bundleTurns(op, cluster) * turn, 1 - (1 - scale) * shrink);
       }
     }
 
@@ -829,7 +838,10 @@
         const s = shear(state, op.center);
         const degrees = op.kind === 'twist' ? Math.abs(op.halfTurns) * 180 : Math.abs(op.turns) * 360;
         const label = degrees + '°';
-        result.marks.push({ label, position: [minX - 0.35 + s[0], s[1], bboxCenter(cfg, list)[1] + s[2]] });
+        result.marks.push({
+          label, position: [minX - 0.35 + s[0], s[1], bboxCenter(cfg, list)[1] + s[2]],
+          range: op.slab.map(t => shear(state, t)[1]),
+        });
       }
       return result;
     }
@@ -860,7 +872,7 @@
       };
       for (const op of ops) {
         if (op.kind === 'twist') add(op.zone, members(op.body, op.zone), (op.persist === 'below' ? -1 : 1) * opAngle(op) / TAU);
-        else for (const cluster of op.clusters) add(op.zone, cluster.members, cluster.sign * op.turns);
+        else for (const cluster of op.clusters) add(op.zone, cluster.members, bundleTurns(op, cluster));
       }
       for (const zone of ['lower', 'upper']) {
         for (const [key, value] of result[zone]) if (Math.abs(value) < 1e-9) result[zone].delete(key);
@@ -926,7 +938,7 @@
         ? [{ set: [...op.set].sort(), value: 2 * op.turns, half: false }]
         : op.kind === 'twist'
         ? [{ set: leafSet(op.zone, members(op.body, op.zone)), value: (op.body === 'canopy' ? 1 : -1) * op.halfTurns, half: op.halfTurns % 2 !== 0, turn: true }]
-        : op.clusters.map(cluster => ({ set: leafSet(op.zone, cluster.members), value: 2 * cluster.sign * op.turns, half: false }));
+        : op.clusters.map(cluster => ({ set: leafSet(op.zone, cluster.members), value: 2 * bundleTurns(op, cluster), half: false }));
       return factors
         .map(factor => ({ ...factor, key: factor.set.join(',') }))
         .filter(factor => factor.set.length > 1 && !cascadeKeys.has(factor.key))
@@ -1135,7 +1147,7 @@
       return state.seq;
     }
 
-    const actionKeys = ['kind', 'body', 'halfTurns', 'axis', 'turns', 'entry', 'exit', 'mode', 'lines', 'zone', 't', 'end'];
+    const actionKeys = ['kind', 'body', 'halfTurns', 'axis', 'turns', 'entry', 'exit', 'via', 'mode', 'lines', 'zone', 't', 'end'];
 
     function stamp(state, op) {
       op.seq = nextSeq(state);
@@ -1154,15 +1166,35 @@
       return ends;
     }
 
-    /**
-     * Describes how to show one recorded action in the current scene: the body, the lines on
-     * each side or in each gap, and an arrow or a turning arc for its direction.
-     */
     function bendArrow(bend) {
       const reach = (point, from) => [point[0] + (point[0] - from[0]) * 0.25, point[1] + (point[1] - from[1]) * 0.25];
       return [reach(bend.from, bend.via), bend.from, bend.via, bend.to, reach(bend.to, bend.via)];
     }
 
+    /**
+     * Draws a pass through two gaps at the height of the given cross-section. The straight
+     * path between the gaps is used while it leaves the same lines on each side as the pass
+     * itself, otherwise the arrow follows a cut that does.
+     */
+    function gapArrow(op, cfg, zone) {
+      const from = gapPoint(cfg, zone, op.entry);
+      const to = gapPoint(cfg, zone, op.exit);
+      const dir = [to[0] - from[0], to[1] - from[1]];
+      const [plus, minus] = [1, -1].map(sign => op.clusters.find(cluster => cluster.sign === sign).members);
+      const onSide = sign => i => sideSign(dir, [cfg[i][0] - from[0], cfg[i][1] - from[1]]) === sign;
+      if (!plus.every(onSide(1)) || !minus.every(onSide(-1))) {
+        const line = plus.length && minus.length ? separatingLine(cfg, plus, minus) : null;
+        if (line) return arrowAcross(cfg, members(op.body, zone), line.point, line.dir, op.turns < 0);
+      }
+      const ends = [[from[0] - dir[0] * 0.35, from[1] - dir[1] * 0.35], [from[0] + dir[0] * 1.35, from[1] + dir[1] * 1.35]];
+      return op.turns < 0 ? ends.reverse() : ends;
+    }
+
+    /**
+     * Describes how to show one action in the current scene: the body, the lines on each side
+     * or in each gap, and an arrow or a turning arc for its direction. For a pass, sides holds
+     * the two bundles the body goes between, the smaller one first.
+     */
     function actionGuide(state, action) {
       const op = structuredClone(action);
       const probe = { ...op, probe: true };
@@ -1186,13 +1218,11 @@
         guide.arc = { center: world(center), radius: radius(cfg, bodyList, center) + 0.25, clockwise: op.halfTurns > 0 };
         return guide;
       }
-      const { point, dir } = cutLine(placed, cfg, zone);
-      if (op.kind === 'flip') {
-        guide.first = ids(placed.clusters[0].members);
-        guide.second = ids(placed.clusters[1].members);
-        guide.arrow = arrowAcross(cfg, bodyList, point, dir, op.turns < 0).map(world);
-      } else if (op.mode === 'split') {
-        guide.first = [...op.lines];
+      if (op.kind === 'pass') guide.sides = placed.clusters.map(cluster => ids(cluster.members)).sort((a, b) => a.length - b.length);
+      if (op.kind === 'flip' || !op.entry) {
+        const { point, dir } = cutLine(placed, cfg, zone);
+        guide.first = op.kind === 'flip' ? ids(placed.clusters[0].members) : [...op.lines];
+        if (op.kind === 'flip') guide.second = ids(placed.clusters[1].members);
         guide.arrow = arrowAcross(cfg, bodyList, point, dir, op.turns < 0).map(world);
       } else if (passBend(placed, cfg, zone)) {
         guide.first = [...op.entry, ...op.via];
@@ -1201,8 +1231,7 @@
       } else {
         guide.first = [...op.entry];
         guide.second = [...op.exit];
-        const ends = [[point[0] - dir[0] * 0.35, point[1] - dir[1] * 0.35], [point[0] + dir[0] * 1.35, point[1] + dir[1] * 1.35]];
-        guide.arrow = (op.turns < 0 ? ends.reverse() : ends).map(world);
+        guide.arrow = gapArrow(placed, cfg, zone).map(world);
       }
       return guide;
     }
@@ -1314,7 +1343,6 @@
       return { min: ZONES[zone][0] + SLAB_WIDTH / 2, max: ZONES[zone][1] - SLAB_WIDTH / 2 };
     }
 
-    /** Checks a pass request and returns an English error message or null. */
     function passOp(state, request) {
       const body = motionBody(state, request.object);
       if (request.mode === 'split') {
@@ -1333,6 +1361,67 @@
       }
       const op = { kind: 'pass', body, entry: [...request.entry], exit: [...request.exit], zone, t: request.t, turns: 1 };
       if (via) op.via = via;
+      return op;
+    }
+
+    /**
+     * Lists the other ways a straight path through the same gaps can divide the lines. The
+     * rows are curved and spread with height, so lines away from the gaps may be on either side.
+     */
+    function otherDivisions(state, op) {
+      const trial = { ...state, ops: [...state.ops] };
+      const k = insertIndex(trial.ops, op);
+      trial.ops.splice(k, 0, op);
+      const ops = prepare(trial);
+      const key = list => list.join(',');
+      const [chosen] = ops[k].clusters;
+      const index = indexOf[op.zone];
+      const gapLines = [...op.entry, ...op.exit].map(id => index.get(id));
+      const reference = frameConfig(ops, k, op.zone);
+      const seen = new Set([key(chosen.members)]);
+      const found = [];
+      const [low, high] = ZONES[op.zone];
+      for (let i = 0; i <= DIVISION_SAMPLES; i++) {
+        const [plus, minus] = clustersFor(op, frameConfig(ops, k, op.zone, lerp(low, high, i / DIVISION_SAMPLES))).map(cluster => cluster.members);
+        if (seen.has(key(plus))) continue;
+        seen.add(key(plus));
+        if (!plus.length || !minus.length || !gapLines.every(line => plus.includes(line) === chosen.members.includes(line))) continue;
+        if (!separatingLine(reference, plus, minus)) continue;
+        found.push({ ...op, mode: 'split', lines: plus.map(line => strands[op.zone][line].id) });
+      }
+      return found;
+    }
+
+    function turnsAfter(state, op) {
+      const trial = { ...state, log: [], ops: structuredClone(state.ops) };
+      const added = { ...structuredClone(op), seq: nextSeq({ ...state }) };
+      trial.ops.splice(insertIndex(trial.ops, added), 0, added);
+      simplify(trial);
+      return turnsLeft(trial);
+    }
+
+    /**
+     * Turns a pass request into an operation. When the gaps leave the side of some lines open,
+     * the division that undoes turns already there wins, then the one whose reverse would, so
+     * both directions through the same gaps act on the same knot.
+     */
+    function resolvePass(state, request) {
+      const op = passOp(state, request);
+      if (request.literal || op.mode === 'split' || op.via || !state.ops.length) return op;
+      const others = otherDivisions(state, op);
+      if (!others.length) return op;
+      for (const sign of [1, -1]) {
+        let best = null;
+        let least = turnsLeft(state);
+        for (const candidate of [op, ...others]) {
+          const turns = turnsAfter(state, { ...candidate, turns: sign * candidate.turns });
+          if (turns < least) {
+            best = candidate;
+            least = turns;
+          }
+        }
+        if (best) return best;
+      }
       return op;
     }
 
@@ -1364,6 +1453,7 @@
       return null;
     }
 
+    /** Checks a pass request and returns an English error message or null. */
     function validatePass(state, request) {
       if (request.mode === 'split') return validateSplit(state, request);
       const body = motionBody(state, request.object);
@@ -1412,7 +1502,7 @@
       if (offLine.every(distance => distance < tolerance)) {
         return 'Entry and exit gaps lie on one line. Choose an exit gap on another side of the bundle.';
       }
-      if (!drawable(state, op)) return 'This pass cannot be drawn safely in the current state yet.';
+      if (!drawable(state, resolvePass(state, request))) return 'This pass cannot be drawn safely in the current state yet.';
       return null;
     }
 
@@ -1420,42 +1510,15 @@
     function addPass(state, request) {
       const error = validatePass(state, request);
       if (error) return { error };
-      const op = passOp(state, request);
+      const op = resolvePass(state, request);
       stamp(state, op);
       state.ops.splice(insertIndex(state.ops, op), 0, op);
       return settle(state, op);
     }
 
-    /** Returns the cut through the bundle that a pass request would use, in world coordinates. */
-    function passCut(state, request) {
-      const ids = request.mode === 'split' ? request.lines ?? [] : [...request.entry, ...request.exit, ...(request.via?.every(Boolean) ? request.via : [])];
-      const zone = zoneOf(ids[0]);
-      if (!zone || ids.some(id => zoneOf(id) !== zone)) return null;
-      const op = passOp(state, request);
-      const trial = { ...state, ops: [...state.ops] };
-      trial.ops.splice(insertIndex(trial.ops, op), 0, { ...op, probe: true });
-      const ops = prepare(trial);
-      const placed = ops.find(item => item.probe);
-      const cfg = inputConfig(ops, zone, placed.center);
-      for (const item of ops) if (item.persist === 'above' && item.slab[0] < placed.center) applyTwist(item, cfg, zone, 1);
-      const { point, dir } = cutLine(op, cfg, zone);
-      const s = shear(state, placed.center);
-      const bend = passBend(op, cfg, zone);
-      if (bend) return bendArrow(bend).map(p => [p[0] + s[0], s[1], p[1] + s[2]]);
-      let from;
-      let to;
-      if (op.mode === 'split') {
-        const length = Math.hypot(dir[0], dir[1]) || 1;
-        const unit = [dir[0] / length, dir[1] / length];
-        const along = members(op.body, zone).map(i => (cfg[i][0] - point[0]) * unit[0] + (cfg[i][1] - point[1]) * unit[1]);
-        const [low, high] = [Math.min(...along) - 0.3, Math.max(...along) + 0.3];
-        [from, to] = [low, high].map(k => [point[0] + unit[0] * k, point[1] + unit[1] * k]);
-        if (op.turns < 0) [from, to] = [to, from];
-      } else {
-        from = [point[0] - dir[0] * 0.35, point[1] - dir[1] * 0.35];
-        to = [point[0] + dir[0] * 1.35, point[1] + dir[1] * 1.35];
-      }
-      return [from, to].map(p => [p[0] + s[0], s[1], p[1] + s[2]]);
+    /** Shows what a valid pass request would do, in the form actionGuide returns. */
+    function passPreview(state, request) {
+      return actionGuide(state, resolvePass(state, request));
     }
 
     function describe(op) {
@@ -1484,7 +1547,7 @@
         const text = undoer[0] + ' twist ' + Math.abs(op.turns) * 360 + '°';
         return undoer[1] ? text + ' (undo: ' + undoer[1] + ' ' + way + ')' : text + ' ' + way;
       }
-      if (op.mode === 'split') {
+      if (op.mode === 'split' && !op.entry) {
         return name + ' between ' + op.lines.join(', ') + ' and the rest' + (op.turns < 0 ? ' (reverse)' : '') +
           (Math.abs(op.turns) > 1 ? ' ×' + Math.abs(op.turns) : '');
       }
@@ -1550,12 +1613,12 @@
       let made = 0;
       for (let attempt = 0; made < steps && attempt < steps * 60; attempt++) {
         const move = randomRequest(state, random, level);
-        if (move.kind === 'pass' && validatePass(state, move.request)) continue;
+        if (move.kind === 'pass' && validatePass(state, { ...move.request, literal: true })) continue;
         const before = structuredClone({ ops: state.ops, log: state.log, seq: state.seq });
         const tangled = complexity(state);
         if (move.kind === 'twist') addTwist(state, move.object, move.halfTurns);
         else if (move.kind === 'flip') addFlip(state, move.object, move.axis, move.turns);
-        else addPass(state, move.request);
+        else addPass(state, { ...move.request, literal: true });
         if (complexity(state) > tangled) {
           made++;
           continue;
@@ -1572,6 +1635,86 @@
         entry.remaining = Object.fromEntries(own.map(factor => [factor.key, factor.value]));
       }
       return made;
+    }
+
+    function turnsLeft(state) {
+      return state.ops.reduce((sum, op) => sum + Math.abs(op[countKey(op)]), 0);
+    }
+
+    function undoActions(op, placed) {
+      const ownRiser = isWhole(op.body ?? 'rig') ? null : op.body;
+      const bodies = ownRiser ? [ownRiser] : ['rig', 'canopy'];
+      const both = make => bodies.flatMap(body => [-1, 1].map(sign => make(body, sign)));
+      if (op.kind === 'twist') {
+        return both((body, sign) => ({ kind: 'twist', body, halfTurns: sign * op.halfTurns, ...endPlacement(body) }));
+      }
+      if (op.kind === 'flip') {
+        return both((body, sign) => ({ kind: 'flip', body, axis: op.axis, turns: sign * op.turns, ...endPlacement(body) }));
+      }
+      if (op.kind === 'pass') {
+        const { seq, ...rest } = structuredClone(op);
+        return both((body, sign) => ({ ...rest, body, turns: sign * op.turns }));
+      }
+      const inside = new Set(placed.clusters[0].members);
+      const others = strands[placed.zone].map((strand, i) => i).filter(i => !inside.has(i));
+      const actions = [];
+      const riser = config.singleRiser || config.fixedRisers ? null : ['left', 'right'].find(side => {
+        const own = paths.filter(path => path.riser === side).map(path => path.id);
+        return own.length === op.set.length && own.every(id => op.set.includes(id));
+      });
+      if (others.length) {
+        const lines = (others.length < inside.size ? others : [...inside]).map(i => strands[placed.zone][i].id);
+        actions.push(...both((body, sign) => ({ kind: 'pass', mode: 'split', body, lines, zone: placed.zone, t: op.t, turns: sign * op.turns })));
+      } else actions.push(...both((body, sign) => ({ kind: 'twist', body, halfTurns: 2 * sign * op.turns, ...endPlacement(body) })));
+      if (riser) actions.push(...[-1, 1].map(sign => ({ kind: 'twist', body: riser, halfTurns: 2 * sign * op.turns, ...endPlacement(riser) })));
+      return actions;
+    }
+
+    /** Makes a move returned by nextStep, then simplifies the list like any other move. */
+    function applyStep(state, action) {
+      const op = structuredClone(action);
+      if (op.kind !== 'pass') return endOp(state, op);
+      if (!drawable(state, op)) return { error: 'This pass cannot be drawn safely in the current state yet.' };
+      stamp(state, op);
+      state.ops.splice(insertIndex(state.ops, op), 0, op);
+      return settle(state, op);
+    }
+
+    /**
+     * Finds the next move that untangles the lines: the knot nearest to the rig that one move
+     * can remove. Every step leaves fewer turns than before, so following the steps always ends.
+     * Returns the knot's place and its two bundles with the move, or null when there is none.
+     */
+    function nextStep(state) {
+      const ops = prepare(state);
+      const before = turnsLeft(state);
+      for (const [index, op] of state.ops.entries()) {
+        const placed = ops[index];
+        let action = null;
+        let least = before;
+        for (const candidate of undoActions(op, placed)) {
+          const trial = structuredClone(state);
+          if (applyStep(trial, candidate).error || turnsLeft(trial) >= least) continue;
+          action = candidate;
+          least = turnsLeft(trial);
+          if (op.kind !== 'block') break;
+        }
+        if (!action) continue;
+        const ids = list => list.map(i => strands[placed.zone][i].id);
+        const bundles = op.kind === 'twist' ? [members(op.body, placed.zone)] : placed.clusters.map(cluster => cluster.members);
+        if (op.kind === 'block' && action.kind === 'pass') {
+          bundles.push(members('rig', placed.zone).filter(i => !bundles[0].includes(i)));
+        }
+        const [first, second = []] = bundles.map(ids);
+        const swap = op.kind === 'pass' && second.length < first.length;
+        return {
+          index, kind: op.kind, axis: op.axis, zone: placed.zone, action,
+          turns: op.kind === 'twist' ? Math.abs(op.halfTurns) / 2 : Math.abs(op.turns),
+          first: swap ? second : first, second: swap ? first : second,
+          range: placed.slab.map(t => shear(state, t)[1]),
+        };
+      }
+      return null;
     }
 
     /** Checks that a saved state uses only known lines and well formed operations. */
@@ -1594,11 +1737,45 @@
             (op.via === undefined || (Array.isArray(op.via) && op.via.length === 2))))));
     }
 
+    /**
+     * Packs the undo and redo steps for saving. Neighbouring steps share most of their journal
+     * and history entries, so every distinct entry is stored once and steps refer to it.
+     */
+    function packHistory({ past, future }) {
+      const items = [];
+      const known = new Map();
+      const refer = item => {
+        const key = JSON.stringify(item);
+        if (!known.has(key)) known.set(key, items.push(item) - 1);
+        return known.get(key);
+      };
+      const pack = step => ({ dirty: step.dirty, state: { ...step.state, ops: step.state.ops.map(refer), log: (step.state.log ?? []).map(refer) } });
+      return { version: 1, past: past.map(pack), future: future.map(pack), items };
+    }
+
+    /** Restores the steps saved by packHistory, or returns empty lists when any of them is damaged. */
+    function unpackHistory(saved) {
+      try {
+        if (saved.version !== 1) throw new Error('Unknown history version');
+        const unpack = step => {
+          const take = index => structuredClone(saved.items[index]);
+          const state = { ...structuredClone(step.state), ops: step.state.ops.map(take), log: step.state.log.map(take) };
+          if (typeof step.dirty !== 'boolean' || !validState(state)) throw new Error('Damaged history step');
+          tidy(state);
+          return { state, dirty: step.dirty };
+        };
+        return { past: saved.past.map(unpack), future: saved.future.map(unpack) };
+      } catch {
+        return { past: [], future: [] };
+      }
+    }
+
     return {
       config, canopyFrame, lineZones, stems, leaves, paths, groups: config.groups, zones: ZONES, forkT: T_FORK, rogalloPoint,
       canopyPoint, initialState, motionBody, zoneOf, strand, lineRange, twistPreview,
-      addTwist, addFlip, addPass, validatePass, passCut, evaluate, sectionAt, windings, measure, describe, validState,
-      simplify, tidy, randomTangle, actionGuide, levels: LEVELS,
+      addTwist, addFlip, addPass, validatePass, passPreview, evaluate, sectionAt, windings, measure, describe, validState,
+      packHistory, unpackHistory,
+      simplify, tidy, randomTangle, nextStep, applyStep, actionGuide, levels: LEVELS,
     };
   }
 

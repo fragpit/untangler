@@ -118,6 +118,27 @@
       </section>
 
       <aside class="inspector" aria-label="Model controls">
+        <section class="inspector-section guide" aria-labelledby="guide-title">
+          <h2 id="guide-title">How to untangle</h2>
+          <p class="support-text" id="guide-intro">Do not look at the whole tangle. Start at the rig and take only the first knot above it.</p>
+          <div id="guide-step" aria-live="polite" hidden>
+            <p class="guide-count" id="guide-count"></p>
+            <dl class="guide-facts">
+              <dt>Look</dt>
+              <dd><ul class="guide-bundles" id="guide-bundles"></ul><span id="guide-look"></span></dd>
+              <dt>Why</dt>
+              <dd id="guide-why"></dd>
+              <dt>Do</dt>
+              <dd class="guide-do" id="guide-do"></dd>
+            </dl>
+          </div>
+          <button type="button" class="primary-button" id="guide-next"><span id="guide-next-label">Show the first knot</span><span aria-hidden="true">→</span></button>
+          <div class="guide-actions">
+            <button type="button" class="button" id="guide-play" title="Make every step by itself, with a pause to look at each knot">Play all steps</button>
+            <button type="button" class="button" id="guide-hide" hidden>Hide</button>
+          </div>
+        </section>
+
         <section class="inspector-section">
           <h2>Object</h2>
           <div class="object-buttons" role="group" aria-label="Select an object">

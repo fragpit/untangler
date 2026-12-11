@@ -288,7 +288,7 @@ test('a body passed in at the back, across the middle and out at the back twists
   const inside = op.clusters.find(cluster => cluster.members.length < 10).members.map(i => beamer.stems[i].id).sort();
   assert.deepEqual(inside, ['L-M1', 'L-M2', 'L-M3', 'R-M1', 'R-M2', 'R-M3']);
   oracleFor(beamer)(state, 'bent pass');
-  assert.equal(beamer.passCut(beamer.initialState(), request).length, 5);
+  assert.equal(beamer.passPreview(beamer.initialState(), request).arrow.length, 5);
   const back = beamer.initialState();
   beamer.addPass(back, request);
   beamer.addPass(back, { ...request, entry: request.exit, exit: request.entry });
@@ -358,10 +358,13 @@ test('simplifying a Rogallo list never changes how separate paths wind around ea
         const twist = pick([-2, 2, 4]);
         const axis = pick(['x', 'z']);
         const turns = pick([-1, 1]);
-        for (const target of [state, alone]) {
-          if (kind < 0.3) item.addTwist(target, object, twist);
-          else if (kind < 0.6) item.addFlip(target, object, axis, turns);
-          else item.addPass(target, request);
+        if (kind < 0.6) {
+          for (const target of [state, alone]) {
+            if (kind < 0.3) item.addTwist(target, object, twist);
+            else item.addFlip(target, object, axis, turns);
+          }
+        } else if (!item.addPass(state, request).error) {
+          assert.equal(item.applyStep(alone, state.log.at(-1).action).error, undefined);
         }
         for (const [key, net] of netWindings(alone, item)) expected.set(key, (expected.get(key) ?? 0) + net);
         const actual = netWindings(state, item);
@@ -404,10 +407,13 @@ test('simplifying the list never changes how lines from different cascades wind 
         .filter(line => body === 'canopy' || body === 'rig' || line.riser === body).map(line => line.id);
       const range = model.lineRange(zone);
       const request = { object, entry: [pick(pool), pick(pool)], exit: [pick(pool), pick(pool)], t: range.min + random() * (range.max - range.min) };
-      for (const target of [state, alone]) {
-        if (kind < 0.3) model.addTwist(target, object, twist);
-        else if (kind < 0.6) model.addFlip(target, object, axis, turns);
-        else model.addPass(target, request);
+      if (kind < 0.6) {
+        for (const target of [state, alone]) {
+          if (kind < 0.3) model.addTwist(target, object, twist);
+          else model.addFlip(target, object, axis, turns);
+        }
+      } else if (!model.addPass(state, request).error) {
+        assert.equal(model.applyStep(alone, state.log.at(-1).action).error, undefined);
       }
       for (const [key, value] of netWindings(alone)) expected.set(key, (expected.get(key) ?? 0) + value);
       const actual = netWindings(state);
@@ -417,6 +423,99 @@ test('simplifying the list never changes how lines from different cascades wind 
           `run ${run} step ${step} ${key}: ${state.ops.map(model.describe).join(', ')}`);
       }
     }
+  }
+});
+
+/**
+ * Signed turns of one path around another, counted from their crossings seen from the side.
+ * Positive turns go from x to z on the way up, as in model.measure.
+ */
+function linkingTurns(a, b) {
+  const [cos, sin] = [Math.cos(0.37), Math.sin(0.37)];
+  const view = path => path.map(([x, y, z]) => [x * cos + z * sin, y, z * cos - x * sin]);
+  const [p, q] = [view(a), view(b)];
+  let crossings = 0;
+  for (let i = 0; i + 1 < p.length; i++) {
+    for (let j = 0; j + 1 < q.length; j++) {
+      const u = p[i + 1].map((value, k) => value - p[i][k]);
+      const v = q[j + 1].map((value, k) => value - q[j][k]);
+      const w = q[j].map((value, k) => value - p[i][k]);
+      const turn = u[0] * v[1] - u[1] * v[0];
+      if (Math.abs(turn) < 1e-15) continue;
+      const s = (w[0] * v[1] - w[1] * v[0]) / turn;
+      const t = (w[0] * u[1] - w[1] * u[0]) / turn;
+      if (s < 0 || s >= 1 || t < 0 || t >= 1) continue;
+      crossings -= Math.sign(turn) * Math.sign(p[i][2] + u[2] * s - q[j][2] - v[2] * t);
+    }
+  }
+  return crossings / 2;
+}
+
+/**
+ * The path of a line dragged behind the rig, from the rig up: the rig rises on the near side,
+ * goes through the gap along the heading and comes down on the far side, next to its bundle.
+ * The rig tumbles on the way, so the place of the line in the bundle turns with it.
+ */
+function draggedLine(anchor, centre, heading, gapSide) {
+  const offset = anchor.map((value, k) => value - centre[k]);
+  const along = offset[0] * heading[0] + offset[1] * heading[1];
+  const across = offset[0] * gapSide[0] + offset[1] * gapSide[1];
+  const point = (angle, lift) => {
+    const forward = Math.cos(angle) - 1 + along * Math.cos(angle);
+    const aside = across + 0.25 * angle / Math.PI;
+    return [
+      centre[0] + heading[0] * forward + gapSide[0] * aside,
+      lift - Math.sin(angle) - along * Math.sin(angle),
+      centre[1] + heading[1] * forward + gapSide[1] * aside,
+    ];
+  };
+  const loop = Array.from({ length: 401 }, (_, i) => point(2 * Math.PI * i / 400, 0));
+  return [point(0, 9), ...loop, point(2 * Math.PI, -9)].reverse();
+}
+
+test('a body drags its lines through a gap, and that sets which way both bundles wind', async t => {
+  const helix = phase => Array.from({ length: 201 }, (_, i) => {
+    const angle = phase + 2 * Math.PI * i / 200;
+    return [Math.cos(angle), i / 20, Math.sin(angle)];
+  });
+  assert.equal(linkingTurns(helix(0.1), helix(Math.PI + 0.1)), 1, 'the reference counts a turn from x to z as positive');
+
+  const base = model.measure(model.evaluate(model.initialState(true)), 'lower').turns;
+  const [left, right] = [['L-AB3', 'L-AB4'], ['R-AB3', 'R-AB4']];
+  const [front, rear] = [['L-AB3', 'L-AB4'], ['L-CD3', 'L-CD4']];
+  const corner = { entry: ['L-AB2', 'L-AB3'], exit: ['L-AB4', 'L-CD4'] };
+  const rows = { entry: ['L-AB1', 'R-AB1'], exit: ['L-CD1', 'R-CD1'] };
+  const pass = (object, { entry, exit }) => state => model.addPass(state, { object, entry, exit, t: 0.2 });
+  const reverse = ({ entry, exit }) => ({ entry: exit, exit: entry });
+  const flip = (object, axis, turns) => state => model.addFlip(state, object, axis, turns);
+  const [forward, back, toLeft, toRight] = [[0, 1], [0, -1], [-1, 0], [1, 0]];
+  const cases = [
+    ['rig passed from front to rear', pass('risers', rows), back, [[left, toRight], [right, toLeft]]],
+    ['rig passed from rear to front', pass('risers', reverse(rows)), forward, [[left, toRight], [right, toLeft]]],
+    ['canopy passed from front to rear', pass('canopy', rows), back, [[left, toRight], [right, toLeft]]],
+    ['rig passed around the front left corner', pass('risers', corner), back, [[left, toRight], [right, toLeft]]],
+    ['rig passed back around the front left corner', pass('risers', reverse(corner)), forward, [[left, toRight], [right, toLeft]]],
+    ['rig flipped forward', flip('risers', 'x', 1), forward, [[left, toRight], [right, toLeft]]],
+    ['rig flipped back', flip('risers', 'x', -1), back, [[left, toRight], [right, toLeft]]],
+    ['canopy flipped forward', flip('canopy', 'x', 1), back, [[left, toRight], [right, toLeft]]],
+    ['rig rolled left', flip('risers', 'z', 1), toLeft, [[front, back], [rear, forward]]],
+    ['rig rolled right', flip('risers', 'z', -1), toRight, [[front, back], [rear, forward]]],
+  ];
+  for (const [name, move, heading, bundles] of cases) {
+    await t.test(name, () => {
+      const state = model.initialState(true);
+      const result = move(state);
+      assert.ok(result.op, result.error);
+      const { turns } = model.measure(model.evaluate(state), 'lower');
+      for (const [pair, gapSide] of bundles) {
+        const anchors = pair.map(id => model.stems.find(stem => stem.id === id).anchor);
+        const centre = [0, 1].map(k => (anchors[0][k] + anchors[1][k]) / 2);
+        const paths = anchors.map(anchor => draggedLine(anchor, centre, heading, gapSide));
+        const expected = linkingTurns(...paths);
+        assert.equal(Math.abs(expected), 1);
+        assert.equal(Math.round(turns.get(pair.join('|')) - base.get(pair.join('|'))), expected, pair.join(' and '));
+      }
+    });
   }
 });
 
@@ -506,20 +605,20 @@ test('a rig flip is undone by turning each detached riser on its own', () => {
   const state = model.initialState(true);
   model.addFlip(state, 'risers', 'x', 1);
   state.connected = false;
-  model.addTwist(state, 'right', -2);
+  model.addTwist(state, 'right', 2);
   assert.deepEqual(state.ops.map(op => op.kind), ['block']);
-  assert.match(model.describe(state.ops[0]), /^Left block twist 360° \(undo: left riser clockwise\)$/);
+  assert.match(model.describe(state.ops[0]), /^Left block twist 360° \(undo: left riser counterclockwise\)$/);
   assert.equal([...model.windings(state).lower.keys()].filter(key => key.startsWith('R-')).length, 0);
   assertOracle(state, 'one riser unwound');
   assert.ok(model.validState(JSON.parse(JSON.stringify(state))), 'a block twist survives saving and loading');
   assert.ok(model.evaluate(state).marks[0].position[0] < 0, 'the mark sits next to the left block');
-  model.addTwist(state, 'left', 2);
+  model.addTwist(state, 'left', -2);
   assert.equal(state.ops.length, 0);
 
   const wrongWay = model.initialState(true);
   model.addFlip(wrongWay, 'risers', 'x', 1);
   wrongWay.connected = false;
-  model.addTwist(wrongWay, 'right', 2);
+  model.addTwist(wrongWay, 'right', -2);
   assert.equal(wrongWay.ops.length, 2, 'turning the riser the wrong way adds a second twist');
   assertOracle(wrongWay, 'riser turned the wrong way');
 });
@@ -528,16 +627,16 @@ test('the history keeps every move and crosses out the ones later moves undid', 
   const state = model.initialState(true);
   model.addFlip(state, 'risers', 'x', 1);
   state.connected = false;
-  model.addTwist(state, 'right', 2);
+  model.addTwist(state, 'right', -2);
   const active = () => state.log.map(entry => entry.n + (entry.active ? '' : 'x'));
   assert.deepEqual(active(), ['1', '2'], 'a move in the same direction does not cross anything out');
   assert.deepEqual(model.evaluate(state).marks.map(mark => mark.label).sort(), ['360°', '720°']);
-  model.addTwist(state, 'right', -2);
+  model.addTwist(state, 'right', 2);
   assert.deepEqual(active(), ['1', '2x', '3']);
-  assert.match(state.log[1].text, /^Right riser twist clockwise 360°$/, 'an entry keeps the move as it was made');
-  model.addTwist(state, 'right', -2);
+  assert.match(state.log[1].text, /^Right riser twist counterclockwise 360°$/, 'an entry keeps the move as it was made');
+  model.addTwist(state, 'right', 2);
   assert.deepEqual(active(), ['1', '2x', '3', '4'], 'a half undone flip stays');
-  model.addTwist(state, 'left', 2);
+  model.addTwist(state, 'left', -2);
   assert.deepEqual(active(), ['1x', '2x', '3', '4', '5']);
   assert.equal(state.ops.length, 0);
   assert.ok(model.validState(JSON.parse(JSON.stringify(state))));
@@ -560,7 +659,77 @@ test('a body passed between chosen lines and the rest leaves the chosen lines ou
   assertOracle(detached, 'front lines vs rest');
   assert.match(model.validatePass(detached, { object: 'left', mode: 'split', lines: ['R-AB1'], t: 0.25 }), /own lines/);
   assert.match(model.validatePass(model.initialState(true), { object: 'canopy', mode: 'split', lines: ['L-A2', 'L-A3'], t: 0.7 }), /straight pass/);
-  assert.ok(model.passCut(model.initialState(true), { object: 'risers', mode: 'split', lines: ['L-LBR'], t: 0.25 }));
+  assert.equal(model.passPreview(model.initialState(true), { object: 'risers', mode: 'split', lines: ['L-LBR'], t: 0.25 }).arrow.length, 2);
+});
+
+test('a pass through gaps acts on the knot that the same gaps can undo', async t => {
+  const there = { object: 'risers', entry: ['L-A4', 'L-B4'], exit: ['R-A4', 'R-B4'], t: 0.725 };
+  const back = { ...there, entry: there.exit, exit: there.entry };
+  const tips = ['L-A4', 'R-A4'];
+  const frontRow = model.leaves.filter(leaf => leaf.group === 'A').map(leaf => leaf.id).sort();
+  const knot = reverse => {
+    const state = model.initialState(true);
+    assert.ok(model.addPass(state, { object: 'risers', mode: 'split', lines: tips, reverse, t: 0.725 }).op);
+    return state;
+  };
+  for (const [name, reverse, undo, repeat] of [['one way', false, back, there], ['the other way', true, there, back]]) {
+    await t.test(`front tips wound ${name}`, () => {
+      const healed = knot(reverse);
+      assert.deepEqual(model.passPreview(healed, undo).sides[0], tips);
+      model.addPass(healed, undo);
+      assert.deepEqual(healed.ops, []);
+      assert.ok(healed.log.every(entry => !entry.active || entry.n === healed.log.at(-1).n));
+      assert.match(healed.log.at(-1).text, /^Rig through .*A4.* → .*A4/);
+      const doubled = knot(reverse);
+      model.addPass(doubled, repeat);
+      assert.equal(doubled.ops.length, 1);
+      assert.equal(Math.abs(doubled.ops[0].turns), 2);
+      assert.ok(model.validState(JSON.parse(JSON.stringify(doubled))));
+    });
+  }
+  await t.test('without such a knot the whole front row stays on one side', () => {
+    const state = model.initialState(true);
+    assert.deepEqual([...model.passPreview(state, there).sides[0]].sort(), frontRow);
+    model.addPass(state, there);
+    assert.deepEqual([...model.passPreview(state, back).sides[0]].sort(), frontRow);
+    model.addPass(state, back);
+    assert.deepEqual(state.ops, []);
+  });
+});
+
+test('the arrow of a pass leaves the same lines on each side as the pass itself', () => {
+  const bare = model.initialState(true);
+  const tangled = model.initialState(true);
+  model.addPass(tangled, { object: 'risers', mode: 'split', lines: ['L-A4', 'R-A4'], t: 0.55 });
+  model.addFlip(tangled, 'canopy', 'x', 1);
+  model.addFlip(tangled, 'canopy', 'z', 1);
+  const [bottom, top] = [0.46, 0.95].map(t => model.sectionAt(bare, 'upper', t).world[0][1]);
+  const index = new Map(model.leaves.map((leaf, i) => [leaf.id, i]));
+  const left = model.leaves.filter(leaf => leaf.riser === 'left').map(leaf => leaf.id);
+  const mirror = id => 'R' + id.slice(1);
+  let checked = 0;
+  for (const state of [bare, tangled]) {
+    for (const first of left) {
+      for (const second of left) {
+        if (first >= second) continue;
+        const request = { object: 'risers', entry: [first, second], exit: [mirror(first), mirror(second)], t: 0.55 };
+        if (model.validatePass(state, request)) continue;
+        const { arrow: [from, to], sides } = model.passPreview(state, request);
+        const section = model.sectionAt(bare, 'upper', 0.46 + 0.49 * (from[1] - bottom) / (top - bottom)).world;
+        const sideOf = id => {
+          const point = section[index.get(id)];
+          return Math.sign((to[0] - from[0]) * (point[2] - from[2]) - (to[2] - from[2]) * (point[0] - from[0]));
+        };
+        const [one, other] = sides.map(ids => new Set(ids.map(sideOf)));
+        const label = request.entry.join('|') + ' with ' + state.ops.length + ' knots';
+        assert.equal(one.size, 1, label);
+        assert.equal(other.size, 1, label);
+        assert.notEqual([...one][0], [...other][0], label);
+        checked++;
+      }
+    }
+  }
+  assert.ok(checked > 200);
 });
 
 test('a random tangle makes the chosen number of valid moves and keeps them as a history group', () => {
@@ -754,4 +923,114 @@ test('saved states are accepted only with known lines and well formed operations
   assert.ok(model.validState(JSON.parse(JSON.stringify(state))));
   assert.ok(!model.validState({ ...state, ops: [{ kind: 'pass', body: 'canopy', zone: 'upper', t: 0.7, turns: 1, entry: ['X', 'Y'], exit: ['L-A1', 'L-A2'] }] }));
   assert.ok(!model.validState({ version: 2 }));
+});
+
+test('the guide untangles any tangle step by step and never adds turns', () => {
+  let seed = 41;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const turns = state => state.ops.reduce((sum, op) => sum + Math.abs(op.halfTurns ?? op.turns), 0);
+  for (const build of [horizon150, davinciComma110, beamer3]) {
+    const item = createModel(build());
+    const oracle = oracleFor(item);
+    const name = item.config.id;
+    assert.equal(item.nextStep(item.initialState(true)), null, name + ': straight lines need no step');
+    for (const [level, steps] of [[1, 4], [2, 5], [2, 9], [3, 5], [3, 9]]) {
+      for (let run = 0; run < 4; run++) {
+        const state = item.initialState(true);
+        item.randomTangle(state, steps, random, level);
+        while (state.ops.length) {
+          const label = [name, 'level', level, 'run', run, 'left', state.ops.length].join(' ');
+          const before = turns(state);
+          const copy = JSON.stringify(state);
+          const step = item.nextStep(state);
+          assert.ok(step, label + ': a step is found');
+          assert.equal(JSON.stringify(state), copy, label + ': looking for a step changes nothing');
+          const whole = item[step.zone === 'lower' ? 'stems' : 'leaves'].length;
+          const shown = [...step.first, ...step.second];
+          assert.equal(new Set(shown).size, shown.length, label + ': a line belongs to one bundle');
+          if (step.kind !== 'block') assert.equal(shown.length, whole, label + ': the bundles hold every line');
+          assert.ok(step.range[0] < step.range[1]);
+          const halves = state.ops.some(op => op.kind === 'twist' && op.halfTurns % 2);
+          const expected = netWindings(state, item);
+          const alone = item.initialState(true);
+          item.applyStep(alone, step.action);
+          for (const [pair, value] of netWindings(alone, item)) expected.set(pair, (expected.get(pair) ?? 0) + value);
+          assert.equal(item.applyStep(state, step.action).error, undefined, label);
+          if (!halves) {
+            const left = netWindings(state, item);
+            for (const [pair, value] of expected) assert.ok(Math.abs(value - (left.get(pair) ?? 0)) < 1e-9, label + ': ' + pair + ' winds as the move says');
+            for (const pair of left.keys()) assert.ok(expected.has(pair), label + ': ' + pair);
+          }
+          assert.ok(turns(state) < before, label + ': fewer turns are left');
+          oracle(state, label);
+        }
+      }
+    }
+  }
+  const single = model.initialState(false);
+  model.addTwist(single, 'left', 2);
+  assert.equal(model.nextStep(single).action.body, 'left', 'a twisted riser is turned back on its own');
+});
+
+test('a pass that bends through a middle gap keeps its path in the history', () => {
+  const state = model.initialState(true);
+  const request = { object: 'risers', entry: ['L-CD1', 'R-CD1'], via: ['L-AB2', 'L-CD2'], exit: ['L-CD3', 'L-CD4'], t: 0.25 };
+  assert.equal(model.validatePass(state, request), null);
+  model.addPass(state, request);
+  assert.deepEqual(state.log.at(-1).action.via, request.via);
+  assert.equal(model.actionGuide(state, state.log.at(-1).action).arrow.length, 5, 'the arrow bends with the path');
+  const step = model.nextStep(state);
+  model.applyStep(state, step.action);
+  assert.equal(state.ops.length, 0);
+});
+
+test('undo and redo steps survive saving and loading', () => {
+  const makeSteps = () => {
+    const state = model.initialState();
+    const past = [];
+    const act = change => {
+      past.push({ state: structuredClone(state), dirty: past.length > 0 });
+      change();
+    };
+    act(() => model.randomTangle(state, 12, Math.random, 3));
+    act(() => model.addTwist(state, 'canopy', 2));
+    act(() => model.addTwist(state, 'canopy', -2));
+    act(() => { state.offsets.canopy = [1, 0.5, 0]; });
+    act(() => { state.connected = false; });
+    act(() => model.addTwist(state, 'left', 2));
+    const future = [{ state: structuredClone(state), dirty: true }, { state: model.initialState(), dirty: false }];
+    return { past, future };
+  };
+  const reload = packed => model.unpackHistory(JSON.parse(JSON.stringify(packed)));
+
+  for (let run = 0; run < 10; run++) {
+    const steps = makeSteps();
+    const loaded = reload(model.packHistory(steps));
+    for (const side of ['past', 'future']) {
+      assert.equal(loaded[side].length, steps[side].length);
+      loaded[side].forEach((step, i) => {
+        assert.equal(step.dirty, steps[side][i].dirty);
+        assert.deepEqual(step.state.ops, steps[side][i].state.ops);
+        assert.deepEqual(step.state.log, steps[side][i].state.log ?? []);
+        assert.deepEqual(step.state.offsets, steps[side][i].state.offsets);
+        assert.equal(step.state.connected, steps[side][i].state.connected);
+      });
+    }
+  }
+
+  const steps = makeSteps();
+  const packed = model.packHistory(steps);
+  assert.ok(JSON.stringify(packed).length < JSON.stringify(steps).length / 2, 'shared entries are stored once');
+
+  const loaded = reload(packed);
+  const untouched = structuredClone(loaded.past[2]);
+  model.addTwist(loaded.past[3].state, 'canopy', 1);
+  loaded.past[3].state.log[0].active = false;
+  loaded.past[3].state.ops[0].t = -1;
+  assert.deepEqual(loaded.past[2], untouched, 'loaded steps do not share entries');
+
+  const empty = { past: [], future: [] };
+  assert.deepEqual(model.unpackHistory(null), empty);
+  assert.deepEqual(model.unpackHistory({ ...packed, version: 2 }), empty);
+  assert.deepEqual(reload({ ...packed, items: [] }), empty);
 });
