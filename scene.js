@@ -474,12 +474,14 @@ function createUntanglerScene(host, model) {
     }
     cut.visible = Boolean(points);
     if (points) {
-      const [from, to] = points.map(toVector);
-      const direction = to.clone().sub(from);
+      const path = points.map(toVector);
+      const to = path.at(-1);
+      const direction = to.clone().sub(path.at(-2));
       const headLength = Math.min(0.34, direction.length() * 0.35);
       direction.normalize();
       const base = to.clone().addScaledVector(direction, -headLength);
-      const tube = new Mesh(new TubeGeometry(new CatmullRomCurve3([from, base]), 2, 0.018, 6, false), cutMaterial);
+      const curve = new CatmullRomCurve3([...path.slice(0, -1), base], false, 'catmullrom', 0.1);
+      const tube = new Mesh(new TubeGeometry(curve, 12 * path.length, 0.018, 6, false), cutMaterial);
       const head = new Mesh(new ConeGeometry(0.11, headLength, 16), cutMaterial);
       head.position.copy(base).addScaledVector(direction, headLength / 2);
       head.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), direction);

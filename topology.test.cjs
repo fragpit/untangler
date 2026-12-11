@@ -54,9 +54,12 @@ function randomSequence(model, random) {
         .filter(line => body === 'canopy' || body === 'rig' || line.riser === body).map(line => line.id);
       const range = model.lineRange(zone);
       const t = range.min + random() * (range.max - range.min);
-      const request = random() < 0.35
+      const roll = random();
+      const request = roll < 0.3
         ? { object, mode: 'split', lines: [...new Set([pick(pool), pick(pool), pick(pool)].slice(0, 1 + Math.floor(random() * 3)))], reverse: random() < 0.5, t }
-        : { object, entry: [pick(pool), pick(pool)], exit: [pick(pool), pick(pool)], t };
+        : roll < 0.55 && (body === 'canopy' || body === 'rig')
+          ? { object, entry: [pick(pool), pick(pool)], via: [pick(pool), pick(pool)], exit: [pick(pool), pick(pool)], t }
+          : { object, entry: [pick(pool), pick(pool)], exit: [pick(pool), pick(pool)], t };
       model.addPass(state, request);
     }
   }
@@ -162,6 +165,88 @@ test('twists of line groups stay apart across a twist of the whole body and join
   }
 });
 
+function rawJournal(item, random) {
+  const pick = list => list[Math.floor(random() * list.length)];
+  const detached = !item.config.singleRiser && !item.config.fixedRisers && random() < 0.4;
+  const state = item.initialState(!detached);
+  for (let seq = 1; seq <= 6; seq++) {
+    const body = pick(detached ? ['canopy', 'rig', 'left', 'right'] : ['canopy', 'rig']);
+    const kind = random();
+    if (kind < 0.8) {
+      const place = body === 'canopy' ? { zone: 'upper', t: 0.6, end: 'top' } : { zone: 'lower', t: 0.1, end: 'bottom' };
+      const op = kind < 0.45
+        ? { kind: 'twist', body, halfTurns: pick([-3, -2, -1, 1, 2, 3]), ...place, seq }
+        : { kind: 'flip', body, axis: pick(['x', 'x', 'z']), turns: pick([-1, 1]), ...place, seq };
+      if (body === 'canopy') state.ops.push(op);
+      else state.ops.unshift(op);
+      continue;
+    }
+    const zone = pick(item.lineZones);
+    const pool = (zone === 'lower' ? item.stems : item.leaves)
+      .filter(line => body === 'canopy' || body === 'rig' || line.riser === body).map(line => line.id);
+    const [entry, exit] = [[pick(pool), pick(pool)], [pick(pool), pick(pool)]];
+    if (entry[0] === entry[1] || exit[0] === exit[1] || entry.every(id => exit.includes(id))) continue;
+    const range = item.lineRange(zone);
+    const t = range.min + random() * (range.max - range.min);
+    state.ops.splice(Math.floor(random() * (state.ops.length + 1)), 0, { kind: 'pass', body, entry, exit, turns: 1, zone, t, seq });
+  }
+  return state;
+}
+
+test('simplifying moves half twists past other operations without changing how lines wind', async t => {
+  for (const [halfTurns, left] of [[1, 'back'], [2, 'forward'], [27, 'back']]) {
+    for (const [object, turn] of [['risers', -halfTurns], ['canopy', halfTurns]]) {
+      await t.test(`a rig flip between a ${halfTurns * 180}° rig twist and its undo by the ${object}`, () => {
+        const state = model.initialState(true);
+        model.addTwist(state, 'risers', halfTurns);
+        model.addFlip(state, 'risers', 'x', 1);
+        const flipped = model.windings(state).lower;
+        const within = pairsOf(['L-AB1', 'L-AB4', 'L-CD1', 'L-CD4']);
+        const total = flipped.get('L-AB1|R-AB1');
+        const expected = within.map(key => (flipped.get(key) ?? 0) - total);
+        model.addTwist(state, object, turn);
+        assert.deepEqual(state.ops.map(op => [op.kind, op.body, op.axis]), [['flip', 'rig', 'x']]);
+        assert.match(model.describe(state.ops[0]), new RegExp(`^Rig flip ${left} 360°`));
+        const lower = model.windings(state).lower;
+        assert.deepEqual(within.map(key => lower.get(key)), expected);
+        assert.equal(lower.get('L-AB1|R-AB1'), undefined);
+        assert.deepEqual(state.log.map(entry => entry.active), [false, true, true]);
+        assertOracle(state, `${halfTurns * 180} ${object}`);
+      });
+    }
+  }
+  for (const halfTurns of [26, 27]) {
+    await t.test(`a pass between the blocks above a ${halfTurns * 180}° twist joins the flips below it once it is undone`, () => {
+      const state = model.initialState(true);
+      model.addTwist(state, 'risers', halfTurns);
+      model.addFlip(state, 'risers', 'x', 2);
+      assert.deepEqual(model.addPass(state, { object: 'risers', entry: ['L-A1', 'R-A1'], exit: ['L-D1', 'R-D1'], t: 0.6 }).error, undefined);
+      assert.equal(state.ops.length, 3);
+      model.addTwist(state, 'risers', -halfTurns);
+      assert.deepEqual(state.ops.map(op => [op.kind, op.turns]), [['flip', halfTurns % 2 ? -3 : 1]]);
+    });
+  }
+  for (const config of [horizon150(), davinciComma110(), beamer3()]) {
+    await t.test(`random lists for ${config.id}`, () => {
+      const item = createModel(config);
+      for (const seed of [3, 19, 77]) {
+        let value = seed;
+        const random = () => (value = (value * 16807) % 2147483647) / 2147483647;
+        for (let run = 0; run < 80; run++) {
+          const state = rawJournal(item, random);
+          const label = `seed ${seed} run ${run} ` + state.ops.map(item.describe).join(', ');
+          const before = netWindings(state, item);
+          item.simplify(state);
+          const after = netWindings(state, item);
+          for (const key of new Set([...before.keys(), ...after.keys()])) {
+            assert.ok(Math.abs((before.get(key) ?? 0) - (after.get(key) ?? 0)) < 1e-9, `${label} => ${state.ops.map(item.describe).join(', ')}: ${key}`);
+          }
+        }
+      }
+    });
+  }
+});
+
 test('a round reserve on a single riser winds its lines exactly as the operations say', () => {
   const comma = createModel(davinciComma110());
   const check = oracleFor(comma);
@@ -191,6 +276,34 @@ test('a round reserve keeps relative motion: rig and canopy flips through the ce
     comma.addTwist(state, 'risers', 2);
     assert.deepEqual(state.ops, [], axis + ' twist');
   }
+});
+
+test('a body passed in at the back, across the middle and out at the back twists the lines inside its path', () => {
+  const beamer = createModel(beamer3());
+  const state = beamer.initialState();
+  const request = { object: 'risers', entry: ['L-W9', 'L-M1'], via: ['L-M5', 'R-M5'], exit: ['R-M1', 'R-W9'], t: 0.2 };
+  assert.equal(beamer.validatePass(state, request), null);
+  beamer.addPass(state, request);
+  const op = beamer.evaluate(state).ops.find(item => item.kind === 'pass');
+  const inside = op.clusters.find(cluster => cluster.members.length < 10).members.map(i => beamer.stems[i].id).sort();
+  assert.deepEqual(inside, ['L-M1', 'L-M2', 'L-M3', 'R-M1', 'R-M2', 'R-M3']);
+  oracleFor(beamer)(state, 'bent pass');
+  assert.equal(beamer.passCut(beamer.initialState(), request).length, 5);
+  const back = beamer.initialState();
+  beamer.addPass(back, request);
+  beamer.addPass(back, { ...request, entry: request.exit, exit: request.entry });
+  assert.deepEqual(back.ops, []);
+});
+
+test('entering and leaving beside the same line passes the body around that line', () => {
+  const state = model.initialState();
+  const request = { object: 'risers', entry: ['L-A4', 'L-B4'], exit: ['L-A4', 'L-A3'], t: 0.7 };
+  assert.equal(model.validatePass(state, request), null);
+  model.addPass(state, request);
+  assert.equal(state.ops[0].mode, 'split');
+  assert.deepEqual(state.ops[0].lines, ['L-A4']);
+  assertOracle(state, 'around one line');
+  assert.match(model.validatePass(model.initialState(), { object: 'risers', entry: ['L-B2', 'L-A2'], exit: ['L-B2', 'L-C2'], t: 0.7 }), /cannot be split/);
 });
 
 function netWindings(state, item = model) {

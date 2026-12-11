@@ -941,12 +941,7 @@
         const rb = riserOfSet(b.set);
         return ra !== 'mixed' && rb !== 'mixed' && ra !== rb;
       }
-      const aInB = shared === a.set.length;
-      const bInA = shared === b.set.length;
-      if (aInB && bInA) return true;
-      if (aInB) return !b.half;
-      if (bInA) return !a.half;
-      return false;
+      return shared === a.set.length || shared === b.set.length;
     }
 
     function encloses(outer, inner) {
@@ -961,6 +956,21 @@
 
     function signaturesCommute(moving, obstacle) {
       return moving.every(x => obstacle.every(y => canPass(x, y)));
+    }
+
+    function sameFactors(a, b, scale = 1) {
+      return sameKeys(a, b) && a.every((factor, i) => factor.value === scale * b[i].value);
+    }
+
+    function keepTurns(state, before) {
+      const sigs = prepare(state).map(signature);
+      state.ops = state.ops.flatMap((op, i) => {
+        const sig = before.get(op);
+        if (!sig || op.kind === 'twist' || op.kind === 'block' || sameFactors(sig, sigs[i])) return [op];
+        if (!sameFactors(sig, sigs[i], -1)) return splitInto(op, sig);
+        op.turns = -op.turns;
+        return [op];
+      });
     }
 
     function sameKeys(a, b) {
@@ -1047,6 +1057,8 @@
      * Cancels and merges operations that act on the same lines, moving them past
      * operations that provably commute with them. The newest operation is merged into
      * the most recent equivalent one first, so a move is undone by its opposite move.
+     * Removing a half turn turns the layout below it around, so the other operations are
+     * then rewritten to keep winding the same lines the same way.
      * Returns true if the list changed.
      */
     function simplify(state) {
@@ -1054,9 +1066,11 @@
       for (let guard = 0; guard < 500; guard++) {
         const ops = prepare(state);
         const sigs = ops.map(signature);
+        const before = new Map(state.ops.map((op, i) => [op, sigs[i]]));
         const empty = sigs.findIndex(sig => sig.length === 0);
         if (empty >= 0) {
           state.ops.splice(empty, 1);
+          keepTurns(state, before);
           changed = true;
           continue;
         }
@@ -1075,6 +1089,7 @@
             const kept = state.ops[best.y];
             const key = countKey(kept);
             kept[key] += best.count;
+            before.set(kept, sigs[best.y].map((factor, i) => ({ ...factor, value: factor.value + sigs[x][i].value })));
             renumber(state, kept.seq, state.ops[x].seq);
             state.ops.splice(x, 1);
             if (kept[key] === 0) state.ops.splice(state.ops.indexOf(kept), 1);
@@ -1087,6 +1102,7 @@
           }
         }
         if (!acted) break;
+        keepTurns(state, before);
         changed = true;
       }
       return changed;
@@ -1142,6 +1158,11 @@
      * Describes how to show one recorded action in the current scene: the body, the lines on
      * each side or in each gap, and an arrow or a turning arc for its direction.
      */
+    function bendArrow(bend) {
+      const reach = (point, from) => [point[0] + (point[0] - from[0]) * 0.25, point[1] + (point[1] - from[1]) * 0.25];
+      return [reach(bend.from, bend.via), bend.from, bend.via, bend.to, reach(bend.to, bend.via)];
+    }
+
     function actionGuide(state, action) {
       const op = structuredClone(action);
       const probe = { ...op, probe: true };
@@ -1173,6 +1194,10 @@
       } else if (op.mode === 'split') {
         guide.first = [...op.lines];
         guide.arrow = arrowAcross(cfg, bodyList, point, dir, op.turns < 0).map(world);
+      } else if (passBend(placed, cfg, zone)) {
+        guide.first = [...op.entry, ...op.via];
+        guide.second = [...op.exit];
+        guide.arrow = bendArrow(passBend(placed, cfg, zone)).map(world);
       } else {
         guide.first = [...op.entry];
         guide.second = [...op.exit];
@@ -1295,7 +1320,20 @@
       if (request.mode === 'split') {
         return { kind: 'pass', mode: 'split', body, lines: [...request.lines], zone: zoneOf(request.lines[0]), t: request.t, turns: request.reverse ? -1 : 1 };
       }
-      return { kind: 'pass', body, entry: [...request.entry], exit: [...request.exit], zone: zoneOf(request.entry[0]), t: request.t, turns: 1 };
+      const zone = zoneOf(request.entry[0]);
+      const via = request.via?.every(Boolean) ? [...request.via] : null;
+      const shared = request.entry.filter(id => request.exit.includes(id));
+      if (!via && shared.length === 1) {
+        const cfg = canonical(zone, REF[zone]);
+        const from = gapPoint(cfg, zone, request.entry);
+        const to = gapPoint(cfg, zone, request.exit);
+        const line = cfg[indexOf[zone].get(shared[0])];
+        const side = sideSign([to[0] - from[0], to[1] - from[1]], [line[0] - from[0], line[1] - from[1]]);
+        return { kind: 'pass', mode: 'split', body, lines: shared, zone, t: request.t, turns: side };
+      }
+      const op = { kind: 'pass', body, entry: [...request.entry], exit: [...request.exit], zone, t: request.t, turns: 1 };
+      if (via) op.via = via;
+      return op;
     }
 
     function drawable(state, op) {
@@ -1329,21 +1367,35 @@
     function validatePass(state, request) {
       if (request.mode === 'split') return validateSplit(state, request);
       const body = motionBody(state, request.object);
-      const ids = [...request.entry, ...request.exit];
-      if (ids.some(id => !id)) return 'Choose two lines for the entry gap and two for the exit gap.';
+      const via = request.via?.some(Boolean) ? request.via : null;
+      const ids = [...request.entry, ...request.exit, ...(via ?? [])];
+      if (ids.some(id => !id)) return via ? 'Choose two lines for each gap: entry, middle and exit.' : 'Choose two lines for the entry gap and two for the exit gap.';
       const zones = new Set(ids.map(zoneOf));
       if (zones.has(null)) return 'Unknown line.';
-      if (zones.size > 1) return 'Use four lower lines or four upper lines.';
-      if (request.entry[0] === request.entry[1] || request.exit[0] === request.exit[1]) return 'Each gap needs two different lines.';
-      if (sameGap(request.entry, request.exit)) return 'Entry and exit gaps must differ.';
+      if (zones.size > 1) return via ? 'Use only lower lines or only upper lines.' : 'Use four lower lines or four upper lines.';
+      if ([request.entry, request.exit, ...(via ? [via] : [])].some(pair => pair[0] === pair[1])) return 'Each gap needs two different lines.';
+      if (!via && sameGap(request.entry, request.exit)) return 'Entry and exit gaps must differ.';
+      if (via && !isWhole(body)) return 'A path through a middle gap needs the canopy or the rig.';
       if (!isWhole(body) && ids.some(id => strand(id).riser !== body)) {
         return 'A single riser can only pass between its own lines.';
       }
       const zone = [...zones][0];
       const range = lineRange(zone);
       if (!(request.t >= range.min && request.t <= range.max)) return 'Choose a height inside the line zone.';
-      const op = { kind: 'pass', body, entry: request.entry, exit: request.exit, zone, t: request.t, turns: 1 };
+      const op = passOp(state, request);
+      if (op.mode === 'split') return validateSplit(state, { object: request.object, mode: 'split', lines: op.lines, reverse: op.turns < 0, t: request.t });
       const cfg = canonical(zone, REF[zone]);
+      if (via) {
+        if (sameGap(request.entry, via) || sameGap(request.exit, via)) return 'The middle gap must differ from the entry and exit gaps.';
+        const { plus, minus } = clustersFor(op, cfg).reduce((sides, cluster) => {
+          sides[cluster.sign > 0 ? 'plus' : 'minus'] = cluster.members;
+          return sides;
+        }, {});
+        if (!plus.length || !minus.length) return 'This path leaves every line on one side. Choose gaps that the body really goes around.';
+        if (!passBend(op, cfg, zone)) return 'The three gaps lie on one line. Use only an entry and an exit gap for a straight pass.';
+        if (!drawable(state, op)) return 'This pass cannot be drawn safely in the current state yet.';
+        return null;
+      }
       const { point, dir } = cutLine(op, cfg, zone);
       const length = Math.hypot(dir[0], dir[1]);
       const index = indexOf[zone];
@@ -1376,7 +1428,7 @@
 
     /** Returns the cut through the bundle that a pass request would use, in world coordinates. */
     function passCut(state, request) {
-      const ids = request.mode === 'split' ? request.lines ?? [] : [...request.entry, ...request.exit];
+      const ids = request.mode === 'split' ? request.lines ?? [] : [...request.entry, ...request.exit, ...(request.via?.every(Boolean) ? request.via : [])];
       const zone = zoneOf(ids[0]);
       if (!zone || ids.some(id => zoneOf(id) !== zone)) return null;
       const op = passOp(state, request);
@@ -1388,6 +1440,8 @@
       for (const item of ops) if (item.persist === 'above' && item.slab[0] < placed.center) applyTwist(item, cfg, zone, 1);
       const { point, dir } = cutLine(op, cfg, zone);
       const s = shear(state, placed.center);
+      const bend = passBend(op, cfg, zone);
+      if (bend) return bendArrow(bend).map(p => [p[0] + s[0], s[1], p[1] + s[2]]);
       let from;
       let to;
       if (op.mode === 'split') {
@@ -1435,7 +1489,8 @@
           (Math.abs(op.turns) > 1 ? ' ×' + Math.abs(op.turns) : '');
       }
       const [from, to] = op.turns > 0 ? [op.entry, op.exit] : [op.exit, op.entry];
-      return name + ' through ' + from.join('|') + ' → ' + to.join('|') + (Math.abs(op.turns) > 1 ? ' ×' + Math.abs(op.turns) : '');
+      const middle = op.via ? ' → ' + op.via.join('|') : '';
+      return name + ' through ' + from.join('|') + middle + ' → ' + to.join('|') + (Math.abs(op.turns) > 1 ? ' ×' + Math.abs(op.turns) : '');
     }
 
     const LEVELS = {
@@ -1535,7 +1590,8 @@
           op.set.every(id => pathIndex.has(id))) ||
         (op.kind === 'pass' && Number.isInteger(op.turns) && op.turns !== 0 && (op.mode === 'split'
           ? Array.isArray(op.lines) && op.lines.length > 0 && op.lines.every(id => zoneOf(id) === op.zone)
-          : [...op.entry, ...op.exit].length === 4 && [...op.entry, ...op.exit].every(id => zoneOf(id) === op.zone)))));
+          : [...op.entry, ...op.exit].length === 4 && [...op.entry, ...op.exit, ...(op.via ?? [])].every(id => zoneOf(id) === op.zone) &&
+            (op.via === undefined || (Array.isArray(op.via) && op.via.length === 2))))));
     }
 
     return {

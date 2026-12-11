@@ -155,7 +155,10 @@
 
   let object = 'canopy';
   let mode = 'direct';
-  let gaps = ['', '', '', ''];
+  let gaps = ['', '', '', '', '', ''];
+  let viaOn = false;
+  const viaToggle = byId('via-toggle');
+  const slotOrder = () => (viaOn ? [0, 1, 4, 5, 2, 3] : [0, 1, 2, 3]);
   let nextPick = 0;
   let animating = false;
   let gesture = null;
@@ -225,7 +228,9 @@
     const range = model.lineRange(gapZone());
     const t = range.min + Number(location.value) / 100 * (range.max - range.min);
     if (passMode === 'split') return { object, mode: 'split', lines: [...splitLines], reverse: reverseBox.checked, t };
-    return { object, entry: gaps.slice(0, 2), exit: gaps.slice(2), t };
+    const request = { object, entry: gaps.slice(0, 2), exit: gaps.slice(2, 4), t };
+    if (viaOn) request.via = gaps.slice(4, 6);
+    return request;
   }
 
   function updateHistory() {
@@ -321,7 +326,7 @@
   }
 
   function updateControls() {
-    for (const control of [...selects, location, swapButton, clearButton, connected, ...opButtons, splitSelect, reverseBox, ...passModeButtons]) control.disabled = animating;
+    for (const control of [...selects, location, swapButton, clearButton, connected, ...opButtons, splitSelect, reverseBox, viaToggle, ...passModeButtons]) control.disabled = animating;
     for (const button of modeButtons) button.disabled = animating && button.dataset.modeButton !== 'direct';
     connected.checked = state.connected;
     for (const button of objectButtons) {
@@ -335,7 +340,7 @@
     if (focusedStep !== null && !focused) focusedStep = null;
     scene.setSelectedObject(focused ? (focused.action.body === 'rig' ? 'risers' : focused.action.body) : sceneObject());
     const request = passRequest();
-    const complete = passMode === 'split' ? splitLines.length > 0 : gaps.every(Boolean);
+    const complete = passMode === 'split' ? splitLines.length > 0 : slotOrder().every(slot => gaps[slot]);
     const error = complete ? model.validatePass(state, request) : null;
     passButton.disabled = animating || !complete || Boolean(error);
     const name = body() === 'rig' && !state.connected ? 'both risers' : bodyNames[body()];
@@ -352,8 +357,10 @@
         message = complete
           ? error || request.lines.join(', ') + (request.lines.length === 1 ? ' stays' : ' stay') + ' on one side, every other line on the other. The arrow shows where and which way the body passes.'
           : 'Choose the lines that stay on one side.';
-      } else if (complete) message = error || 'Entry ' + request.entry.join('|') + ', exit ' + request.exit.join('|') + '. The arrow in the scene shows the path from the entry to the exit.';
-      else if (gaps.some(Boolean)) message = 'Choose ' + gaps.filter(id => !id).length + ' more line(s).';
+      } else if (complete) {
+        const middle = request.via ? ', middle ' + request.via.join('|') : '';
+        message = error || 'Entry ' + request.entry.join('|') + middle + ', exit ' + request.exit.join('|') + '. The arrow in the scene shows the path from the entry to the exit.';
+      } else if (gaps.some(Boolean)) message = 'Choose ' + slotOrder().filter(slot => !gaps[slot]).length + ' more line(s).';
       byId('pass-message').textContent = finishedMessage || message;
     }
     const count = state.ops.length;
@@ -470,21 +477,22 @@
       scene.setSelection({ entry: splitLines, exit: [] });
       return;
     }
-    selects.forEach((select, slot) => {
+    for (const select of selects) {
+      const slot = Number(select.dataset.slot);
       select.value = gaps[slot];
-      for (const option of select.options) option.disabled = Boolean(option.value && gaps.includes(option.value) && gaps[slot] !== option.value);
-    });
-    scene.setSelection({ entry: gaps.slice(0, 2), exit: gaps.slice(2) });
+      for (const option of select.options) option.disabled = Boolean(option.value && gaps[slot ^ 1] === option.value);
+    }
+    scene.setSelection({ entry: [...gaps.slice(0, 2), ...(viaOn ? gaps.slice(4, 6) : [])], exit: gaps.slice(2, 4) });
   }
 
   function setGap(index, id) {
     clearFocus();
     const zoneBefore = gapZone();
-    const existing = gaps.indexOf(id);
-    if (id && existing >= 0) gaps[existing] = '';
+    if (id && gaps[index ^ 1] === id) gaps[index ^ 1] = '';
     gaps[index] = id;
-    const empty = gaps.indexOf('');
-    nextPick = empty >= 0 ? empty : (index + 1) % 4;
+    const order = slotOrder();
+    const empty = order.find(slot => !gaps[slot]);
+    nextPick = empty ?? order[(order.indexOf(index) + 1) % order.length];
     if (gapZone() !== zoneBefore) location.value = 50;
     finishedMessage = '';
     syncGaps();
@@ -501,7 +509,16 @@
   });
   modeButtons.forEach(button => button.addEventListener('click', () => chooseMode(button.dataset.modeButton)));
   viewButtons.forEach(button => button.addEventListener('click', () => chooseView(button.dataset.view)));
-  selects.forEach((select, index) => select.addEventListener('change', () => setGap(index, select.value)));
+  selects.forEach(select => select.addEventListener('change', () => setGap(Number(select.dataset.slot), select.value)));
+  viaToggle.addEventListener('change', () => {
+    viaOn = viaToggle.checked;
+    for (const label of document.querySelectorAll('.via-slot')) label.hidden = !viaOn;
+    if (!viaOn) gaps[4] = gaps[5] = '';
+    nextPick = slotOrder().find(slot => !gaps[slot]) ?? 0;
+    finishedMessage = '';
+    syncGaps();
+    updateControls();
+  });
   location.addEventListener('input', updateControls);
   const spacingInput = byId('row-spacing');
   const spacingValue = byId('row-spacing-value');
@@ -525,13 +542,13 @@
     splitSelect.value = '';
   });
   swapButton.addEventListener('click', () => {
-    gaps = [...gaps.slice(2), ...gaps.slice(0, 2)];
+    gaps = [...gaps.slice(2, 4), ...gaps.slice(0, 2), ...gaps.slice(4, 6)];
     finishedMessage = '';
     syncGaps();
     updateControls();
   });
   clearButton.addEventListener('click', () => {
-    gaps = ['', '', '', ''];
+    gaps = ['', '', '', '', '', ''];
     splitLines = [];
     nextPick = 0;
     finishedMessage = '';
@@ -678,7 +695,10 @@
     state = model.initialState();
     dirty = false;
     object = 'canopy';
-    gaps = ['', '', '', ''];
+    gaps = ['', '', '', '', '', ''];
+    viaOn = false;
+    viaToggle.checked = false;
+    for (const label of document.querySelectorAll('.via-slot')) label.hidden = true;
     splitLines = [];
     nextPick = 0;
     focusedStep = null;
@@ -924,14 +944,17 @@
       const id = pickedLine(event);
       if (id && passMode === 'split') toggleSplitLine(id);
       else if (id) {
-        const index = gaps.indexOf(id);
+        const order = slotOrder();
+        const filled = order.filter(slot => gaps[slot] === id);
+        const open = order.find(slot => !gaps[slot]);
         const stemOf = line => model.strand(line)?.stem;
-        const related = gaps.findIndex(other => other && (stemOf(id) === other || stemOf(other) === id));
-        if (index >= 0) {
-          setGap(index, '');
-          nextPick = index;
-        } else if (related >= 0) setGap(related, id);
-        else setGap(nextPick, id);
+        const related = order.find(slot => gaps[slot] && (stemOf(id) === gaps[slot] || stemOf(gaps[slot]) === id));
+        if (filled.length && (open === undefined || filled.some(slot => (slot ^ 1) === open))) {
+          const slot = filled[filled.length - 1];
+          setGap(slot, '');
+          nextPick = slot;
+        } else if (!filled.length && related !== undefined) setGap(related, id);
+        else setGap(open ?? nextPick, id);
       }
     }
     finishGesture();
