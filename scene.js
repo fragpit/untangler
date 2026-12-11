@@ -43,7 +43,10 @@ function createUntanglerScene(host, model) {
   let framed = false;
   const homeRotation = new Spherical(25, 1.6, 0.9);
   const rotation = homeRotation.clone();
+  const zoomRange = { min: 0.42, max: 4.5 };
   let zoom = 1;
+  let focus = null;
+  let orbitPivot = null;
   let framingAspect = null;
   const ray = new Raycaster();
   ray.params.Line.threshold = 0.10;
@@ -470,6 +473,8 @@ function createUntanglerScene(host, model) {
   function update(evaluation, isConnected) {
     connected = isConnected;
     poses = evaluation.poses;
+    orbitPivot = null;
+    if (focus) focus.settled = false;
     marks = evaluation.marks ?? [];
     if (!framed) {
       frameSystem();
@@ -674,10 +679,66 @@ function createUntanglerScene(host, model) {
     return poses ? midpoint(poses) : homeTarget.clone();
   }
 
+  function systemSpan() {
+    return poses ? toVector(poses.canopy.position).distanceTo(toVector(poses.rig.position)) : homeSpan;
+  }
+
+  function sightLine() {
+    return new Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  }
+
+  function systemInView() {
+    const aside = systemCenter().sub(target).projectOnPlane(sightLine()).length();
+    return aside + systemSpan() / 2 < 0.9 * frameSize / zoom;
+  }
+
+  function viewedPoint() {
+    const sight = sightLine();
+    const depthOf = point => point.clone().sub(target).dot(sight);
+    const atDepth = depth => target.clone().addScaledVector(sight, depth);
+    const [hit] = pickAt(new Vector2(), bodyMeshes);
+    if (hit) {
+      const object = hit.object.userData.object;
+      if (object === 'canopy') return atDepth(depthOf(hit.point));
+      return atDepth(depthOf((connected ? harness : bodies[object]).position));
+    }
+    const bounds = frameSize / zoom;
+    const parts = connected ? [harness] : [bodies.left, bodies.right];
+    const seen = [...parts.map(part => part.position), ...[...curves.values()].flatMap(curve => curve.points)]
+      .map(point => {
+        const depth = depthOf(point);
+        return { depth, aside: Math.sqrt(Math.max(point.distanceToSquared(target) - depth * depth, 0)) };
+      });
+    const nearest = seen.reduce((least, { aside }) => Math.min(least, aside), Infinity);
+    if (nearest > bounds * 0.5) return null;
+    const around = seen.filter(({ aside }) => aside <= Math.max(nearest, bounds * 0.25));
+    return atDepth(around.reduce((sum, { depth }) => sum + depth, 0) / around.length);
+  }
+
+  function settleFocus() {
+    if (focus.settled) return true;
+    const point = viewedPoint();
+    if (!point) return false;
+    target.copy(point);
+    focus.point.copy(point);
+    focus.settled = true;
+    return true;
+  }
+
+  function pickPivot() {
+    if (focus && !systemInView()) {
+      const viewed = zoom < focus.zoom ? viewedPoint() : settleFocus() && target.clone();
+      if (viewed) return viewed;
+    }
+    if (focus && zoom >= focus.zoom) focus.settled = false;
+    return systemCenter();
+  }
+
   function frameSystem() {
+    focus = null;
+    orbitPivot = null;
     target.copy(systemCenter());
-    const span = poses ? toVector(poses.canopy.position).distanceTo(toVector(poses.rig.position)) : homeSpan;
-    zoom = clamp(homeSpan / span, 0.42, 1);
+    zoom = clamp(homeSpan / systemSpan(), zoomRange.min, 1);
   }
 
   function stopGlide() {
@@ -705,6 +766,7 @@ function createUntanglerScene(host, model) {
       to.zoom = clamp(homeSpan / (top - bottom), to.zoom, 2.1);
       to.phi = Math.min(rotation.phi, Math.PI * 0.44);
       if (knot.arrow) to.theta = sideTheta(knot.arrow);
+      focus = { point: to.target.clone(), zoom: to.zoom, settled: true };
     } else if (ownAngle) Object.assign(to, ownAngle);
     const length = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 600;
     const start = performance.now();
@@ -739,11 +801,12 @@ function createUntanglerScene(host, model) {
   function orbit(dx, dy) {
     stopGlide();
     ownAngle = null;
-    const pivot = systemCenter();
+    orbitPivot ??= pickPivot();
     const before = orientation(rotation).invert();
     rotation.theta -= dx * 0.009;
     rotation.phi = clamp(rotation.phi - dy * 0.009, 0.015, Math.PI - 0.015);
-    target.sub(pivot).applyQuaternion(before).applyQuaternion(orientation(rotation)).add(pivot);
+    target.sub(orbitPivot).applyQuaternion(before).applyQuaternion(orientation(rotation)).add(orbitPivot);
+    if (focus && zoom >= focus.zoom) focus.point.copy(target);
     render();
   }
 
@@ -762,22 +825,38 @@ function createUntanglerScene(host, model) {
   function pan(dx, dy) {
     stopGlide();
     target.sub(screenOffset(dx, dy));
+    focus = { point: target.clone(), zoom, settled: false };
+    orbitPivot = null;
     render();
   }
 
   function changeZoom(amount) {
     stopGlide();
     const before = zoom;
-    zoom = clamp(zoom * amount, 0.42, 4.5);
-    const center = systemCenter();
-    target.copy(center).add(target.clone().sub(center).multiplyScalar(before / zoom));
+    zoom = clamp(zoom * amount, zoomRange.min, zoomRange.max);
+    orbitPivot = null;
+    const progress = limit => clamp(Math.log(zoom / before) / Math.log(limit / before), 0, 1);
+    if (zoom < before) {
+      if (focus && before >= focus.zoom) settleFocus();
+      target.lerp(systemCenter(), progress(zoomRange.min));
+    } else if (focus) {
+      if (before < focus.zoom) target.lerp(focus.point, progress(focus.zoom));
+      if (zoom >= focus.zoom) {
+        focus.point.copy(target);
+        focus.zoom = zoom;
+      }
+    }
     render();
   }
 
   function pick(event, options) {
     const rect = host.getBoundingClientRect();
-    ray.setFromCamera(new Vector2((event.clientX - rect.left) / rect.width * 2 - 1,
-      1 - (event.clientY - rect.top) / rect.height * 2), camera);
+    return pickAt(new Vector2((event.clientX - rect.left) / rect.width * 2 - 1,
+      1 - (event.clientY - rect.top) / rect.height * 2), options);
+  }
+
+  function pickAt(point, options) {
+    ray.setFromCamera(point, camera);
     return ray.intersectObjects(options.filter(object => object.visible && object.parent.visible), false);
   }
 
