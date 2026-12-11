@@ -306,6 +306,7 @@ function createUntanglerScene(host, model) {
   }
 
   const cutMaterial = new MeshBasicMaterial({ depthTest: false, transparent: true });
+  const arrowSize = { line: 0.024, radius: 0.1, length: 0.38 };
   const cut = new Group();
   cut.visible = false;
   scene.add(cut);
@@ -510,7 +511,7 @@ function createUntanglerScene(host, model) {
     render();
   }
 
-  function setCut(points, bold = false) {
+  function setCut(points) {
     for (const child of [...cut.children]) {
       child.geometry.dispose();
       cut.remove(child);
@@ -520,12 +521,12 @@ function createUntanglerScene(host, model) {
       const path = points.map(toVector);
       const to = path.at(-1);
       const direction = to.clone().sub(path.at(-2));
-      const headLength = bold ? 0.6 : Math.min(0.5, direction.length() * 0.35);
+      const headLength = Math.min(arrowSize.length, direction.length() * 0.35);
       direction.normalize();
       const base = to.clone().addScaledVector(direction, -headLength);
       const curve = new CatmullRomCurve3([...path.slice(0, -1), base], false, 'catmullrom', 0.1);
-      const tube = new Mesh(new TubeGeometry(curve, 12 * path.length, bold ? 0.045 : 0.035, 8, false), cutMaterial);
-      const head = new Mesh(new ConeGeometry(bold ? 0.2 : 0.16, headLength, 16), cutMaterial);
+      const tube = new Mesh(new TubeGeometry(curve, 12 * path.length, arrowSize.line, 8, false), cutMaterial);
+      const head = new Mesh(new ConeGeometry(arrowSize.radius, headLength, 16), cutMaterial);
       head.position.copy(base).addScaledVector(direction, headLength / 2);
       head.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), direction);
       for (const mesh of [tube, head]) {
@@ -536,7 +537,7 @@ function createUntanglerScene(host, model) {
     render();
   }
 
-  function setArc(arc, bold = false) {
+  function setArc(arc) {
     for (const child of [...cut.children]) {
       child.geometry.dispose();
       cut.remove(child);
@@ -553,11 +554,11 @@ function createUntanglerScene(host, model) {
       }
       const tip = points.at(-1);
       const direction = tip.clone().sub(points.at(-3)).normalize();
-      const headLength = bold ? 0.5 : 0.34;
+      const headLength = arrowSize.length;
       const base = tip.clone().addScaledVector(direction, -headLength);
       points[points.length - 1] = base;
-      const tube = new Mesh(new TubeGeometry(new CatmullRomCurve3(points), 64, bold ? 0.045 : 0.035, 8, false), cutMaterial);
-      const head = new Mesh(new ConeGeometry(bold ? 0.2 : 0.16, headLength, 16), cutMaterial);
+      const tube = new Mesh(new TubeGeometry(new CatmullRomCurve3(points), 64, arrowSize.line, 8, false), cutMaterial);
+      const head = new Mesh(new ConeGeometry(arrowSize.radius, headLength, 16), cutMaterial);
       head.position.copy(base).addScaledVector(direction, headLength / 2);
       head.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), direction);
       for (const mesh of [tube, head]) {

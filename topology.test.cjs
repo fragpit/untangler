@@ -725,6 +725,9 @@ test('the arrow of a pass leaves the same lines on each side as the pass itself'
         assert.equal(one.size, 1, label);
         assert.equal(other.size, 1, label);
         assert.notEqual([...one][0], [...other][0], label);
+        const length = Math.hypot(to[0] - from[0], to[2] - from[2]);
+        const along = section.map(point => ((point[0] - from[0]) * (to[0] - from[0]) + (point[2] - from[2]) * (to[2] - from[2])) / length);
+        assert.ok(Math.min(...along) > 3 && Math.max(...along) < length - 3, label + ': both ends stick out of the lines');
         checked++;
       }
     }
@@ -985,6 +988,8 @@ test('a pass that bends through a middle gap keeps its path in the history', () 
 });
 
 test('undo and redo steps survive saving and loading', () => {
+  let seed = 20261211;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const makeSteps = () => {
     const state = model.initialState();
     const past = [];
@@ -992,7 +997,7 @@ test('undo and redo steps survive saving and loading', () => {
       past.push({ state: structuredClone(state), dirty: past.length > 0 });
       change();
     };
-    act(() => model.randomTangle(state, 12, Math.random, 3));
+    act(() => model.randomTangle(state, 12, random, 3));
     act(() => model.addTwist(state, 'canopy', 2));
     act(() => model.addTwist(state, 'canopy', -2));
     act(() => { state.offsets.canopy = [1, 0.5, 0]; });
@@ -1001,7 +1006,8 @@ test('undo and redo steps survive saving and loading', () => {
     const future = [{ state: structuredClone(state), dirty: true }, { state: model.initialState(), dirty: false }];
     return { past, future };
   };
-  const reload = packed => model.unpackHistory(JSON.parse(JSON.stringify(packed)));
+  const plain = value => JSON.parse(JSON.stringify(value));
+  const reload = packed => model.unpackHistory(plain(packed));
 
   for (let run = 0; run < 10; run++) {
     const steps = makeSteps();
@@ -1010,8 +1016,9 @@ test('undo and redo steps survive saving and loading', () => {
       assert.equal(loaded[side].length, steps[side].length);
       loaded[side].forEach((step, i) => {
         assert.equal(step.dirty, steps[side][i].dirty);
-        assert.deepEqual(step.state.ops, steps[side][i].state.ops);
-        assert.deepEqual(step.state.log, steps[side][i].state.log ?? []);
+        assert.deepEqual(step.state.ops, plain(steps[side][i].state.ops));
+        assert.deepEqual(model.windings(step.state), model.windings(steps[side][i].state));
+        assert.deepEqual(step.state.log, plain(steps[side][i].state.log ?? []));
         assert.deepEqual(step.state.offsets, steps[side][i].state.offsets);
         assert.equal(step.state.connected, steps[side][i].state.connected);
       });

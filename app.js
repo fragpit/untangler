@@ -375,8 +375,8 @@
       if (guide.arc) scene.setArc(guide.arc);
       else scene.setCut(guide.arrow);
     } else if (guideStep && !animating) {
-      if (guideStep.arc) scene.setArc(guideStep.arc, true);
-      else scene.setCut(guideStep.arrow, true);
+      if (guideStep.arc) scene.setArc(guideStep.arc);
+      else scene.setCut(guideStep.arrow);
     } else scene.setCut(plan?.arrow ?? null);
     if (!animating) {
       let message = 'Choose the entry and exit gaps.';
@@ -404,19 +404,11 @@
   let guideStep = null;
   let guideTimer = null;
 
-  function longArrow(points) {
-    if (points.length !== 2) return points;
-    const [from, to] = points;
-    const length = Math.hypot(...to.map((value, i) => value - from[i])) || 1;
-    const reach = Math.max(0.7, (4 - length) / 2) / length;
-    return [from.map((value, i) => value - (to[i] - value) * reach), to.map((value, i) => value + (value - from[i]) * reach)];
-  }
-
   function findGuideStep() {
     guideStep = guideOn ? model.nextStep(state) : null;
     if (guideStep) {
       const { arrow, arc } = model.actionGuide(state, guideStep.action);
-      Object.assign(guideStep, { arc, arrow: arrow && longArrow(arrow) });
+      Object.assign(guideStep, { arc, arrow });
     }
     scene.setKnot(guideStep);
   }

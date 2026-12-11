@@ -8,6 +8,7 @@
   const MAX_SLAB = 0.25;
   const BASE_SAMPLES = 100;
   const DIVISION_SAMPLES = 12;
+  const ARROW_MARGIN = 4;
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
   const smooth = x => x * x * (3 - 2 * x);
   const lerp = (a, b, t) => a + (b - a) * t;
@@ -1157,18 +1158,22 @@
       return op;
     }
 
-    function arrowAcross(cfg, list, point, dir, reverse) {
+    /** Follows a ray from a point until it is well clear of every line in the cross-section. */
+    function rayOutside(cfg, point, dir) {
       const length = Math.hypot(dir[0], dir[1]) || 1;
       const unit = [dir[0] / length, dir[1] / length];
-      const along = list.map(i => (cfg[i][0] - point[0]) * unit[0] + (cfg[i][1] - point[1]) * unit[1]);
-      let ends = [Math.min(...along) - 0.3, Math.max(...along) + 0.3].map(k => [point[0] + unit[0] * k, point[1] + unit[1] * k]);
-      if (reverse) ends = ends.reverse();
-      return ends;
+      const reach = ARROW_MARGIN + Math.max(0, ...cfg.map(p => (p[0] - point[0]) * unit[0] + (p[1] - point[1]) * unit[1]));
+      return [point[0] + unit[0] * reach, point[1] + unit[1] * reach];
     }
 
-    function bendArrow(bend) {
-      const reach = (point, from) => [point[0] + (point[0] - from[0]) * 0.25, point[1] + (point[1] - from[1]) * 0.25];
-      return [reach(bend.from, bend.via), bend.from, bend.via, bend.to, reach(bend.to, bend.via)];
+    function arrowAcross(cfg, point, dir, reverse) {
+      const ends = [rayOutside(cfg, point, [-dir[0], -dir[1]]), rayOutside(cfg, point, dir)];
+      return reverse ? ends.reverse() : ends;
+    }
+
+    function bendArrow(bend, cfg) {
+      const start = rayOutside(cfg, bend.from, [-bend.u[0], -bend.u[1]]);
+      return [start, bend.from, bend.via, bend.to, rayOutside(cfg, bend.to, bend.v)];
     }
 
     /**
@@ -1184,10 +1189,9 @@
       const onSide = sign => i => sideSign(dir, [cfg[i][0] - from[0], cfg[i][1] - from[1]]) === sign;
       if (!plus.every(onSide(1)) || !minus.every(onSide(-1))) {
         const line = plus.length && minus.length ? separatingLine(cfg, plus, minus) : null;
-        if (line) return arrowAcross(cfg, members(op.body, zone), line.point, line.dir, op.turns < 0);
+        if (line) return arrowAcross(cfg, line.point, line.dir, op.turns < 0);
       }
-      const ends = [[from[0] - dir[0] * 0.35, from[1] - dir[1] * 0.35], [from[0] + dir[0] * 1.35, from[1] + dir[1] * 1.35]];
-      return op.turns < 0 ? ends.reverse() : ends;
+      return arrowAcross(cfg, from, dir, op.turns < 0);
     }
 
     /**
@@ -1223,11 +1227,11 @@
         const { point, dir } = cutLine(placed, cfg, zone);
         guide.first = op.kind === 'flip' ? ids(placed.clusters[0].members) : [...op.lines];
         if (op.kind === 'flip') guide.second = ids(placed.clusters[1].members);
-        guide.arrow = arrowAcross(cfg, bodyList, point, dir, op.turns < 0).map(world);
+        guide.arrow = arrowAcross(cfg, point, dir, op.turns < 0).map(world);
       } else if (passBend(placed, cfg, zone)) {
         guide.first = [...op.entry, ...op.via];
         guide.second = [...op.exit];
-        guide.arrow = bendArrow(passBend(placed, cfg, zone)).map(world);
+        guide.arrow = bendArrow(passBend(placed, cfg, zone), cfg).map(world);
       } else {
         guide.first = [...op.entry];
         guide.second = [...op.exit];
