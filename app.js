@@ -1,35 +1,74 @@
 (() => {
-  const model = UntanglerModel;
+  const topology = UntanglerTopology;
+  const spacingKey = 'untangler.rowSpacing.v2';
+  let chordScale = 1;
+  try {
+    const saved = Number(localStorage.getItem(spacingKey));
+    if (saved >= 1 && saved <= 1.6) chordScale = saved;
+  } catch {}
+  const canopyKey = 'untangler.canopy';
+  let canopyId = new URLSearchParams(window.location.search).get('canopy');
+  if (!topology.canopies.some(item => item.id === canopyId)) {
+    try { canopyId = localStorage.getItem(canopyKey); } catch {}
+  }
+  const canopy = topology.canopies.find(item => item.id === canopyId) ?? topology.canopies[0];
+  const buildConfig = () => ({ ...canopy.build(), chordScale });
+  let model = topology.createModel(buildConfig());
+  const straightLines = model.config.cascades === false;
   const byId = (id) => document.getElementById(id);
+  const meta = model.config.meta;
+  byId('model-maker').textContent = meta.maker;
+  byId('model-kind').textContent = meta.type;
+  byId('model-name').textContent = meta.name;
+  byId('model-note').textContent = meta.note;
+  byId('manual-label').textContent = meta.chart.label;
+  byId('manual-link').href = meta.chart.href;
+  document.title = meta.name + ' | Untangler';
+  const canopySelect = byId('canopy-select');
+  for (const item of topology.canopies) canopySelect.append(new Option(item.label, item.id));
+  canopySelect.value = canopy.id;
+  canopySelect.addEventListener('change', () => {
+    try { localStorage.setItem(canopyKey, canopySelect.value); } catch {}
+    window.location.search = '';
+  });
+  if (model.config.singleRiser || model.config.fixedRisers) {
+    for (const element of document.querySelectorAll('[data-object="left"], [data-object="right"], .connection-control')) element.hidden = true;
+  }
+  if (!model.config.rowSpacing) document.querySelector('.row-spacing').hidden = true;
   const viewport = byId('viewport');
   const objectButtons = [...document.querySelectorAll('[data-object]')];
   const modeButtons = [...document.querySelectorAll('[data-mode-button]')];
   const viewButtons = [...document.querySelectorAll('[data-view]')];
-  const axes = [...document.querySelectorAll('[data-axis]')];
-  const selects = [byId('line-a'), byId('line-b')];
+  const opButtons = [...document.querySelectorAll('[data-op]')];
+  const selects = [...document.querySelectorAll('[data-slot]')];
+  const splitSelect = document.getElementById('split-add');
+  const reverseBox = document.getElementById('reverse');
+  const passModeButtons = [...document.querySelectorAll('[data-pass-mode]')];
   const connected = byId('connected');
-  const fold = byId('fold');
-  const straighten = byId('straighten');
   const location = byId('location');
-  const reverse = byId('reverse');
   const passButton = byId('pass');
-  const tumblePassButton = byId('pass-tumble');
+  const swapButton = byId('swap');
+  const clearButton = byId('clear-gaps');
   const resetButton = byId('reset');
+  const clearSelectionButton = byId('clear-selection');
+  const guideNext = byId('guide-next');
+  const guidePlay = byId('guide-play');
+  const guideHide = byId('guide-hide');
   const undoButton = byId('undo');
+  const redoButton = byId('redo');
+  const randomButton = byId('random');
+  const randomDialog = byId('random-dialog');
+  const stepsValue = byId('steps-value');
+  const opsList = byId('ops-list');
   const tip = byId('line-tip');
-  const radians = THREE.MathUtils.degToRad;
-  const degrees = THREE.MathUtils.radToDeg;
   const hint = {
-    direct: 'Drag an object to rotate · Drag empty space to orbit · Right-drag to pan',
-    move: 'Drag an object to move · Shift to move in depth',
-    lines: 'Click a line or canopy attachment · Drag to orbit',
+    direct: 'Drag an object sideways to twist, up or down to flip · Shift-drag to roll · Click a line to mark it · Drag empty space to orbit · Right-drag to pan',
+    move: 'Drag the canopy or the rig to move it · Shift to move in depth',
+    lines: 'Click lines for the entry gap, then the exit gap · Drag to orbit',
+    split: 'Click the lines that stay on one side of the pass · Drag to orbit',
   };
-  const passLabels = {
-    canopy: 'Pass canopy through',
-    left: 'Pass left riser through',
-    right: 'Pass right riser through',
-    risers: 'Pass both risers through',
-  };
+  const dragTurnRate = 0.022;
+  const bodyNames = { canopy: 'canopy', rig: 'rig', left: 'left riser', right: 'right riser' };
   let scene;
   const themeButton = byId('theme');
   function applyTheme(theme) {
@@ -50,6 +89,7 @@
 
   try {
     scene = createUntanglerScene(viewport, model);
+    scene.setCanopyScale(model.canopyFrame.scale);
   } catch (error) {
     console.error(error);
     const feedback = byId('viewport-error');
@@ -59,58 +99,105 @@
     return;
   }
 
-  const storageKey = 'untangler.horizon150.v2';
-  function validSavedPass(pass) {
-    const range = model.passRange(pass.pair);
-    return range && pass.location >= range.min && pass.location <= range.max && Math.abs(pass.turns) === 1 &&
-      (pass.kind === undefined || (pass.kind === 'riser-tumble' && ['left', 'right'].includes(pass.object)));
-  }
-
+  const storageKey = 'untangler.' + canopy.id + '.v3';
   let state = model.initialState();
   let restored = false;
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey));
-    if (saved && Object.values(saved.angles).every(a => ['x', 'y', 'z'].every(k => Number.isFinite(a[k]))) &&
-        ['canopy', 'left', 'right', 'risers'].every(k => saved.angles[k]) &&
-        ['left', 'right', 'canopy'].every(k => saved.poses[k].position.length === 3 &&
-          saved.poses[k].rotation.length === 4 && [...saved.poses[k].position, ...saved.poses[k].rotation].every(Number.isFinite)) &&
-        (!saved.rotationOffsets || Object.values(saved.rotationOffsets).every(rotation =>
-          Array.isArray(rotation) && rotation.length === 4 && rotation.every(Number.isFinite))) &&
-        Number.isFinite(saved.fold) && saved.passes.every(validSavedPass)) {
+    if (model.validState(saved)) {
       state = saved;
-      state.connected = typeof saved.connected === 'boolean' ? saved.connected : true;
-      model.updateOrientations(state);
+      model.tidy(state);
       restored = true;
     }
+  } catch {}
+  let dirty = restored;
+  const historyKey = storageKey + '.history';
+  const historyLimit = 50;
+  let history = [];
+  let future = [];
+  try {
+    ({ past: history, future } = model.unpackHistory(JSON.parse(localStorage.getItem(historyKey))));
   } catch {}
   function save() {
     try {
       if (dirty) localStorage.setItem(storageKey, JSON.stringify(state));
       else localStorage.removeItem(storageKey);
     } catch {}
+    try {
+      if (history.length || future.length) localStorage.setItem(historyKey, JSON.stringify(model.packHistory({ past: history, future })));
+      else localStorage.removeItem(historyKey);
+    } catch {
+      try { localStorage.removeItem(historyKey); } catch {}
+    }
+  }
+  function rememberState() {
+    history.push({ state: structuredClone(state), dirty });
+    future.length = 0;
+    if (history.length > historyLimit) history.shift();
   }
   window.addEventListener('pagehide', save);
+
+  function seededRandom(seed) {
+    let value = seed >>> 0;
+    return () => {
+      value = (value + 0x6d2b79f5) >>> 0;
+      let mixed = Math.imul(value ^ (value >>> 15), 1 | value);
+      mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+      return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function shareLink(steps, level) {
+    const url = new URL(window.location.href);
+    url.search = '';
+    url.hash = '';
+    url.searchParams.set('random', steps);
+    url.searchParams.set('level', level);
+    if (canopy !== topology.canopies[0]) url.searchParams.set('canopy', canopy.id);
+    return url.toString();
+  }
+
+  function readLevel(value) {
+    const level = Number.parseInt(value, 10);
+    return [1, 2, 3].includes(level) ? level : 1;
+  }
+
+  let sharedMessage = '';
+  const query = new URLSearchParams(window.location.search);
+  if (query.has('random')) {
+    const steps = Math.min(20, Math.max(1, Number.parseInt(query.get('random'), 10) || 2));
+    const seed = Number.parseInt(query.get('seed'), 10);
+    const level = readLevel(query.get('level'));
+    rememberState();
+    state = model.initialState(true);
+    const made = model.randomTangle(state, steps, Number.isFinite(seed) ? seededRandom(seed) : Math.random, level);
+    dirty = true;
+    sharedMessage = 'Opened a random tangle of ' + made + (made === 1 ? ' move' : ' moves') + ', level ' + model.levels[level] + '. Untangle it!';
+    window.history.replaceState(null, '', window.location.pathname);
+  }
+
   let object = 'canopy';
   let mode = 'direct';
-  let pair = ['', ''];
-  let locationRange = model.upperPass;
+  let gaps = ['', '', '', '', '', ''];
+  let viaOn = false;
+  const viaToggle = byId('via-toggle');
+  const slotOrder = () => (viaOn ? [0, 1, 4, 5, 2, 3] : [0, 1, 2, 3]);
   let nextPick = 0;
   let animating = false;
-  let dirty = restored;
   let gesture = null;
-  let finishedMessage = '';
-  const history = [];
+  let preview = null;
+  let finishedMessage = sharedMessage;
 
   function appendLegend(label, color) {
-    const legendItem = document.createElement('span');
+    const item = document.createElement('span');
     const swatch = document.createElement('i');
     swatch.style.backgroundColor = 'var(' + color + ')';
-    legendItem.append(swatch, label);
-    byId('legend').append(legendItem);
+    item.append(swatch, label);
+    byId('legend').append(item);
   }
 
   function appendOptions(label, color, lines) {
-    for (const select of selects) {
+    for (const select of [...selects, splitSelect]) {
       const optgroup = document.createElement('optgroup');
       optgroup.label = label;
       optgroup.dataset.color = 'var(' + color + ')';
@@ -118,110 +205,412 @@
       select.append(optgroup);
     }
   }
-  const lowerGroups = { AB: 'Lower A/B lines', CD: 'Lower C/D lines', steering: 'Lower steering lines' };
-  for (const [key, label] of Object.entries(lowerGroups)) {
-    appendOptions(label, model.stemColor, [...model.stems.values()].filter(stem => stem.group === key));
-  }
-  appendLegend('Lower lines', model.stemColor);
-  for (const [key, group] of Object.entries(model.groups)) {
-    appendLegend(group.label, group.color);
-    appendOptions('Upper ' + group.label, group.color, model.lines.filter(line => line.group === key));
-  }
-  for (const select of selects) select.prepend(new Option('Select a line', ''));
-
-  const turnButtons = [...document.querySelectorAll('[data-turn]')];
-  function updatePoseControls() {
-    const angles = model.rotationAngles(state, object);
-    for (const input of axes) {
-      const value = Math.round(degrees(angles[input.dataset.axis]));
-      input.min = Math.min(-720, value - 90);
-      input.max = Math.max(720, value + 90);
-      input.value = value;
-      input.nextElementSibling.value = value + '°';
+  if (straightLines) {
+    for (const [key, group] of Object.entries(model.groups)) {
+      appendLegend(group.label, group.color);
+      appendOptions(group.label, group.color, model.stems.filter(stem => stem.group === key));
     }
-    fold.value = Math.round(state.fold * 100);
-    byId('fold-value').value = fold.value + '%';
-    byId('fold-control').hidden = object !== 'canopy';
+  } else {
+    const colorLower = Boolean(model.config.colorLower);
+    for (const [key, label] of Object.entries(model.config.lowerGroups)) {
+      appendOptions(label, colorLower ? model.groups[key].color : '--line-lower', model.stems.filter(stem => stem.group === key));
+    }
+    if (!colorLower) appendLegend('Lower lines', '--line-lower');
+    for (const [key, group] of Object.entries(model.groups)) {
+      appendLegend(group.label, group.color);
+      appendOptions('Upper ' + group.label, group.color, model.leaves.filter(leaf => leaf.group === key));
+    }
+  }
+  for (const select of [...selects, splitSelect]) select.prepend(new Option('Select a line', ''));
+  splitSelect.value = '';
+  let passMode = 'gaps';
+  let splitLines = [];
+  let inspectedLines = [];
+
+  function body() {
+    return model.motionBody(state, object);
+  }
+
+  function sceneObject() {
+    const current = body();
+    return current === 'rig' ? 'risers' : current;
+  }
+
+  function show() {
+    scene.update(model.evaluate(state, { preview }), state.connected);
+  }
+
+  function gapZone() {
+    const first = passMode === 'split' ? splitLines[0] : gaps.find(Boolean);
+    return first ? model.zoneOf(first) : 'upper';
+  }
+
+  function passRequest() {
+    const range = model.lineRange(gapZone());
+    const t = range.min + Number(location.value) / 100 * (range.max - range.min);
+    if (passMode === 'split') return { object, mode: 'split', lines: [...splitLines], reverse: reverseBox.checked, t };
+    const request = { object, entry: gaps.slice(0, 2), exit: gaps.slice(2, 4), t };
+    if (viaOn) request.via = gaps.slice(4, 6);
+    return request;
   }
 
   function updateHistory() {
     undoButton.disabled = animating || history.length === 0;
-    resetButton.disabled = animating || !dirty;
+    redoButton.disabled = animating || future.length === 0;
+    randomButton.disabled = animating;
+    const highlighted = focusedStep !== null || gaps.some(Boolean) || splitLines.length > 0 || inspectedLines.length > 0;
+    resetButton.disabled = animating || !(dirty || highlighted);
   }
 
-  function validPair() {
-    return Boolean(model.passRange(pair));
+  const openGroups = new Set();
+  let focusedStep = null;
+
+  function focusStep(n) {
+    closeGuide();
+    focusedStep = focusedStep === n ? null : n;
+    if (focusedStep === null) syncGaps();
+    updateControls();
   }
 
-  function canTumbleSingleRiser() {
-    return !state.connected && (object === 'left' || object === 'right');
+  function clearFocus() {
+    if (focusedStep === null) return;
+    focusedStep = null;
+    syncGaps();
+  }
+
+  function historyRow(entry) {
+    const item = document.createElement('li');
+    item.classList.toggle('cancelled', !entry.active);
+    const number = document.createElement('span');
+    number.className = 'op-number';
+    number.textContent = '#' + entry.n;
+    const label = document.createElement('span');
+    label.textContent = entry.text;
+    item.append(number, label);
+    if (!entry.active) item.title = 'Undone by a later operation';
+    if (entry.action) {
+      item.classList.add('step');
+      item.classList.toggle('focused', focusedStep === entry.n);
+      item.tabIndex = 0;
+      item.setAttribute('role', 'button');
+      item.setAttribute('aria-pressed', focusedStep === entry.n);
+      item.title = (entry.active ? '' : 'Undone by a later operation. ') + 'Click to show this step in the scene';
+      item.addEventListener('click', () => focusStep(entry.n));
+      item.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        focusStep(entry.n);
+      });
+    }
+    return item;
+  }
+
+  function renderOpsList() {
+    opsList.replaceChildren();
+    const log = state.log ?? [];
+    if (!log.length) {
+      const empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = 'No operations. The lines are untangled.';
+      opsList.append(empty);
+      return;
+    }
+    for (let i = 0; i < log.length; i++) {
+      const entry = log[i];
+      if (!entry.group) {
+        opsList.append(historyRow(entry));
+        continue;
+      }
+      const members = [];
+      while (i < log.length && log[i].group === entry.group) members.push(log[i++]);
+      i--;
+      const item = document.createElement('li');
+      item.className = 'group';
+      item.classList.toggle('cancelled', members.every(member => !member.active));
+      const details = document.createElement('details');
+      details.open = openGroups.has(entry.group);
+      details.addEventListener('toggle', () => {
+        if (details.open) openGroups.add(entry.group);
+        else openGroups.delete(entry.group);
+      });
+      const summary = document.createElement('summary');
+      const left = members.filter(member => member.active).length;
+      const levelName = model.levels[state.randomLevel] ? ' · ' + model.levels[state.randomLevel] : '';
+      summary.textContent = 'Random tangle' + levelName + ', ' + members.length + (members.length === 1 ? ' move' : ' moves') +
+        (left === members.length ? '' : ' · ' + left + ' left');
+      const list = document.createElement('ol');
+      list.className = 'ops-list';
+      for (const member of members) list.append(historyRow(member));
+      details.append(summary, list);
+      item.append(details);
+      opsList.append(item);
+    }
   }
 
   function updateControls() {
-    for (const control of [...axes, ...selects, fold, straighten, location, reverse]) control.disabled = animating;
-    straighten.setAttribute('aria-pressed', state.straighten === true);
+    for (const control of [...selects, location, swapButton, clearButton, connected, ...opButtons, splitSelect, reverseBox, viaToggle, ...passModeButtons]) control.disabled = animating;
     for (const button of modeButtons) button.disabled = animating && button.dataset.modeButton !== 'direct';
-    connected.disabled = animating;
     connected.checked = state.connected;
     for (const button of objectButtons) {
       const key = button.dataset.object;
-      button.disabled = animating || model.motionObject(state, key) !== key;
+      const reachable = !(state.connected && (key === 'left' || key === 'right'));
+      button.disabled = animating || !reachable;
       button.setAttribute('aria-pressed', key === object);
       if (key === 'risers') button.textContent = state.connected ? 'Rig' : 'Both risers';
     }
-    scene.setSelectedObject(object);
-    passButton.disabled = animating || !validPair();
-    tumblePassButton.hidden = !canTumbleSingleRiser();
-    tumblePassButton.disabled = tumblePassButton.hidden || passButton.disabled;
-    const harness = state.connected && object === 'risers';
-    byId('pass-label').textContent = animating ? 'In progress…' : harness ? 'Pass rig through' : passLabels[object];
-    for (const button of turnButtons) button.disabled = animating;
-    const { upper, lower, left, right, flips, rowFlips } = model.winding(state);
-    const counts = [['Overall', upper - lower], ['Left', left], ['Right', right],
-      ['Left flip', flips.left], ['Right flip', flips.right], ['Left row flip', rowFlips.left], ['Right row flip', rowFlips.right]]
-      .filter(([, turns]) => Math.abs(turns) >= 0.005)
-      .map(([name, turns]) => name + ': ' + Number(turns.toFixed(2)));
-    const riserTumbles = state.passes.filter(pass => pass.kind === 'riser-tumble').length;
-    const pairTwists = state.passes.length - riserTumbles;
-    if (pairTwists) counts.push('Pair twists: ' + pairTwists);
-    if (riserTumbles) counts.push('Flip-throughs: ' + riserTumbles);
-    byId('pass-count').textContent = counts.join(' · ') || 'No line twists';
+    const focused = focusedStep === null ? null : (state.log ?? []).find(entry => entry.n === focusedStep && entry.action);
+    if (focusedStep !== null && !focused) focusedStep = null;
+    scene.setSelectedObject(focused ? (focused.action.body === 'rig' ? 'risers' : focused.action.body) : sceneObject());
+    const request = passRequest();
+    const complete = passMode === 'split' ? splitLines.length > 0 : slotOrder().every(slot => gaps[slot]);
+    const error = complete ? model.validatePass(state, request) : null;
+    const plan = complete && !error && !animating ? model.passPreview(state, request) : null;
+    passButton.disabled = animating || !complete || Boolean(error);
+    const name = body() === 'rig' && !state.connected ? 'both risers' : bodyNames[body()];
+    byId('pass-label').textContent = animating ? 'In progress…' : 'Pass ' + name + ' through';
+    scene.setFaded(plan && !focused && !guideStep ? plan.sides[1] : []);
+    if (focused && !animating) {
+      const guide = model.actionGuide(state, focused.action);
+      scene.setSelection({ entry: guide.first, exit: guide.second });
+      if (guide.arc) scene.setArc(guide.arc);
+      else scene.setCut(guide.arrow);
+    } else if (guideStep && !animating) {
+      if (guideStep.arc) scene.setArc(guideStep.arc);
+      else scene.setCut(guideStep.arrow);
+    } else scene.setCut(plan?.arrow ?? null);
     if (!animating) {
-      let message = 'Select two different lines.';
-      if (validPair()) message = 'Selected ' + pair.join(' and ') + '.';
-      else if (pair.every(Boolean)) message = 'Select two lower lines or two upper lines.';
+      let message = 'Choose the entry and exit gaps.';
+      if (passMode === 'split') {
+        message = complete
+          ? error || request.lines.join(', ') + (request.lines.length === 1 ? ' stays' : ' stay') + ' on one side, every other line on the other. The red arrow shows where and which way the body passes.'
+          : 'Choose the lines that stay on one side.';
+      } else if (complete) {
+        const middle = request.via ? ', middle ' + request.via.join('|') : '';
+        message = error || 'Entry ' + request.entry.join('|') + middle + ', exit ' + request.exit.join('|') + '. The red arrow goes between ' +
+          bundleName(plan.sides[0]) + ' and ' + bundleName(plan.sides[1], true).replace(/^All the/, 'all the') + '.';
+      } else if (gaps.some(Boolean)) message = 'Choose ' + slotOrder().filter(slot => !gaps[slot]).length + ' more line(s).';
       byId('pass-message').textContent = finishedMessage || message;
     }
+    const count = state.ops.length;
+    byId('pass-count').textContent = count
+      ? 'Tangled · ' + count + (count === 1 ? ' knot left' : ' knots left')
+      : 'Untangled';
+    renderGuide();
+    renderOpsList();
     updateHistory();
   }
 
+  let guideOn = false;
+  let guideStep = null;
+  let guideTimer = null;
+
+  function findGuideStep() {
+    guideStep = guideOn ? model.nextStep(state) : null;
+    if (guideStep) {
+      const { arrow, arc } = model.actionGuide(state, guideStep.action);
+      Object.assign(guideStep, { arc, arrow });
+    }
+    scene.setKnot(guideStep);
+  }
+
+  function stopPlaying() {
+    clearTimeout(guideTimer);
+    guideTimer = null;
+  }
+
+  function openGuide() {
+    guideOn = true;
+    focusedStep = null;
+    syncGaps();
+    setInspectedLines([]);
+    findGuideStep();
+    updateControls();
+  }
+
+  function closeGuide() {
+    stopPlaying();
+    guideOn = false;
+    findGuideStep();
+  }
+
+  function bundleName(ids, rest) {
+    const lines = model.zoneOf(ids[0]) === 'lower' ? model.stems : model.leaves;
+    const inside = new Set(ids);
+    const same = list => list.length === inside.size && list.every(line => inside.has(line.id));
+    const count = ' (' + ids.length + ')';
+    if (same(lines)) return 'All lines' + count;
+    for (const side of ['left', 'right']) {
+      if (!model.config.singleRiser && same(lines.filter(line => line.riser === side))) return 'All ' + side + ' lines' + count;
+    }
+    const groups = [...new Set(lines.filter(line => inside.has(line.id)).map(line => line.group))];
+    if (same(lines.filter(line => groups.includes(line.group)))) {
+      const lower = model.config.lowerGroups;
+      return groups.map(key => (lower && lines === model.stems ? lower[key] : model.groups[key].label)).join(' + ') + count;
+    }
+    if (rest) return 'All the other lines' + count;
+    return ids.length <= 6 ? ids.join(', ') : ids.slice(0, 5).join(', ') + ' and ' + (ids.length - 5) + ' more';
+  }
+
+  function guideText(step) {
+    const { action } = step;
+    const name = { canopy: 'the canopy', rig: 'the rig', left: 'the left riser', right: 'the right riser' }[action.body];
+    const times = count => (count > 1 ? ', ' + count + ' times' : '');
+    const turns = step.turns === 0.5 ? 'half a turn' : step.turns === 1 ? 'one full turn' : step.turns + ' turns';
+    const look = step.kind === 'block' && step.second.length
+      ? 'The first bundle is twisted by ' + turns + '. The other lines are not twisted here.'
+      : step.second.length
+      ? 'Two bundles. Each is twisted by ' + turns + ', one clockwise, the other counterclockwise.'
+      : 'One bundle twisted by ' + turns + '.';
+    const why = {
+      twist: 'The rig or the canopy turned around.',
+      flip: 'The rig or the canopy ' + (step.axis === 'x' ? 'flipped' : 'rolled') + ' through the lines between these two bundles.',
+      pass: 'The rig or the canopy went through the gap between these two bundles.',
+      block: 'Half of an earlier knot: its other half is already gone or sits higher up.',
+    }[step.kind];
+    let move;
+    if (action.kind === 'twist') {
+      const turn = name + ' ' + (action.halfTurns > 0 ? 'clockwise' : 'counterclockwise') + ' by ' + Math.abs(action.halfTurns) * 180 + '°, seen from above';
+      move = ['left', 'right'].includes(action.body) && state.connected ? 'Unhook ' + name + ', turn it' + turn.slice(name.length) + ', and hook it back.' : 'Turn ' + turn + '.';
+    } else if (action.kind === 'flip') {
+      const forward = action.turns > 0;
+      move = (action.axis === 'x' ? 'Flip ' + name + (forward ? ' forward' : ' back') : 'Roll ' + name + (forward ? ' to the left' : ' to the right')) +
+        ' by a full turn' + times(Math.abs(action.turns)) + '.';
+    } else move = 'Pass ' + name + ' between the two bundles along the arrow' + times(Math.abs(action.turns)) + '.';
+    return { look, why, move };
+  }
+
+  function renderGuide() {
+    const tangled = state.ops.length > 0;
+    const playing = guideTimer !== null;
+    byId('guide-intro').hidden = Boolean(guideStep);
+    byId('guide-intro').textContent = !tangled
+      ? 'The lines are untangled. Make a random tangle and this guide will show how to clear it, knot by knot.'
+      : guideOn && !guideStep && !animating
+        ? 'No single move removes a knot here. Use Undo or try a move of your own.'
+        : 'Do not look at the whole tangle. Start at the rig and take only the first knot above it.';
+    byId('guide-step').hidden = !guideStep;
+    guideNext.disabled = animating || playing || !tangled || (guideOn && !guideStep);
+    byId('guide-next-label').textContent = guideStep ? 'Do this step' : 'Show the first knot';
+    guidePlay.disabled = !playing && (animating || !tangled || (guideOn && !guideStep));
+    guidePlay.textContent = playing ? 'Stop' : 'Play all steps';
+    guideHide.hidden = !guideOn || !tangled;
+    if (!guideStep) return;
+    const left = state.ops.length;
+    byId('guide-count').textContent = (guideStep.index ? 'Knot ' + (guideStep.index + 1) + ' from the rig' : 'The knot nearest to the rig') +
+      ' · ' + left + (left === 1 ? ' knot left' : ' knots left');
+    const text = guideText(guideStep);
+    byId('guide-look').textContent = text.look;
+    byId('guide-why').textContent = text.why;
+    byId('guide-do').textContent = text.move;
+    byId('guide-bundles').replaceChildren(...[guideStep.first, guideStep.second].filter(ids => ids.length).map((ids, index) => {
+      const item = document.createElement('li');
+      const label = document.createElement('span');
+      label.textContent = bundleName(ids, index === 1);
+      item.append(document.createElement('i'), label);
+      return item;
+    }));
+  }
+
+  function doGuideStep() {
+    if (animating || !guideStep) return;
+    if (gesture?.kind) {
+      stopPlaying();
+      return;
+    }
+    const { action, index } = guideStep;
+    const message = guideText(guideStep).move;
+    const knot = state.ops[index];
+    object = action.body === 'rig' ? 'risers' : action.body;
+    const turnsRig = knot.kind === 'twist' && action.body === 'rig' && knot.body === 'canopy' && knot.halfTurns % 2 === 0;
+    const shown = turnsRig ? { ...knot, body: 'rig', halfTurns: -knot.halfTurns } : { ...knot };
+    const ghost = { ...state, ops: state.ops.map(op => (op === knot ? shown : op)) };
+    const axis = action.kind === 'flip' ? new THREE.Vector3(action.axis === 'x' ? 1 : 0, 0, action.axis === 'z' ? 1 : 0) : null;
+    animate(1100, t => {
+      if (axis) scene.setTilt({ objects: tiltObjects(), axis, angle: action.turns * 2 * Math.PI * t });
+      if (knot.kind === 'twist') shown.angle = shown.halfTurns * Math.PI * (1 - t);
+      else shown.grow = Math.max(0.02, 1 - t);
+      scene.update(model.evaluate(ghost), state.connected);
+    }, () => {
+      scene.setTilt(null);
+      recordEdit();
+      model.applyStep(state, action);
+      finishedMessage = 'Done: ' + message;
+    });
+  }
+
+  function playNext() {
+    stopPlaying();
+    if (!guideOn || !guideStep) {
+      updateControls();
+      return;
+    }
+    guideTimer = setTimeout(doGuideStep, 2200);
+    updateControls();
+  }
+
+  guideNext.addEventListener('click', () => {
+    if (guideStep) doGuideStep();
+    else openGuide();
+  });
+  guidePlay.addEventListener('click', () => {
+    if (guideTimer !== null) {
+      stopPlaying();
+      updateControls();
+      return;
+    }
+    if (!guideOn) openGuide();
+    playNext();
+  });
+  guideHide.addEventListener('click', () => {
+    closeGuide();
+    updateControls();
+  });
+
+  function refresh() {
+    if (body() !== object && object !== 'risers' && object !== 'canopy') object = 'risers';
+    show();
+    findGuideStep();
+    if (guideTimer !== null) {
+      playNext();
+      return;
+    }
+    updateControls();
+  }
+
   function recordEdit() {
-    history.push({ state: structuredClone(state), dirty });
-    if (history.length > 50) history.shift();
+    clearFocus();
+    rememberState();
     dirty = true;
     finishedMessage = '';
     updateHistory();
   }
 
-  function showState() {
-    object = model.motionObject(state, object);
-    scene.updateAssembly(state);
-    updatePoseControls();
+  function chooseObject(next) {
+    object = state.connected && (next === 'left' || next === 'right') ? 'risers' : next;
+    finishedMessage = '';
     updateControls();
   }
 
-  function chooseObject(next) {
-    object = model.motionObject(state, next);
-    finishedMessage = '';
-    updatePoseControls();
-    updateControls();
+  function setInspectedLines(ids) {
+    inspectedLines = ids;
+    scene.setInspected(inspectedLines);
+    clearSelectionButton.hidden = inspectedLines.length === 0;
+    byId('clear-selection-label').textContent = 'Clear selection (' + inspectedLines.length + ')';
+    updateHistory();
+  }
+
+  function inspectLine(id) {
+    const stemOf = line => model.strand(line)?.stem;
+    if (inspectedLines.includes(id)) setInspectedLines(inspectedLines.filter(line => line !== id));
+    else setInspectedLines([...inspectedLines.filter(line => stemOf(id) !== line && stemOf(line) !== id), id]);
   }
 
   function chooseMode(next) {
+    if (next === 'lines') setInspectedLines([]);
     mode = next;
     viewport.dataset.mode = mode;
-    modeButtons.forEach((button) => button.setAttribute('aria-pressed', button.dataset.modeButton === mode));
-    byId('scene-hint').textContent = hint[mode];
+    modeButtons.forEach(button => button.setAttribute('aria-pressed', button.dataset.modeButton === mode));
+    byId('scene-hint').textContent = mode === 'lines' && passMode === 'split' ? hint.split : hint[mode];
     tip.hidden = true;
     scene.setHover(null);
     scene.showAttachments(mode === 'lines');
@@ -232,49 +621,140 @@
     for (const button of viewButtons) button.setAttribute('aria-pressed', button.dataset.view === view);
   }
 
-  function setPair(index, id) {
-    const other = 1 - index;
-    if (id && pair[other] === id) pair[other] = '';
-    pair[index] = id;
-    nextPick = pair[other] ? (id ? 0 : index) : other;
-    finishedMessage = '';
-    const lower = pair.some(id => model.stems.has(id));
-    const range = lower ? model.lowerPass : model.upperPass;
-    if (locationRange !== range) {
-      locationRange = range;
-      location.min = Math.round(range.min * 100);
-      location.max = Math.round(range.max * 100);
-      location.value = Math.round(range.initial * 100);
-      location.setAttribute('aria-label', lower ? 'Pass height below the cascade' : 'Pass height above the cascade');
+  function renderSplitLines() {
+    const list = byId('split-lines');
+    list.replaceChildren();
+    if (!splitLines.length) {
+      const empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = 'No lines yet';
+      list.append(empty);
     }
-    selects.forEach((select, slot) => {
-      select.value = pair[slot];
-      const swatch = select.previousElementSibling.querySelector('i');
-      swatch.style.backgroundColor = model.stems.has(pair[slot])
-        ? 'var(' + model.lowerSelectionColors[slot] + ')'
-        : select.selectedOptions[0]?.parentElement.dataset.color || '';
-      for (const option of select.options) option.disabled = Boolean(option.value && option.value === pair[1 - slot]);
-    });
-    scene.setPair(pair);
+    for (const id of splitLines) {
+      const item = document.createElement('li');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.setAttribute('aria-label', 'Remove ' + id);
+      remove.addEventListener('click', () => toggleSplitLine(id));
+      item.append(id, remove);
+      list.append(item);
+    }
+  }
+
+  function toggleSplitLine(id) {
+    if (!id) return;
+    clearFocus();
+    const zoneBefore = gapZone();
+    const stemOf = line => model.strand(line)?.stem;
+    if (splitLines.includes(id)) splitLines = splitLines.filter(line => line !== id);
+    else {
+      const related = splitLines.findIndex(other => stemOf(id) === other || stemOf(other) === id);
+      if (related >= 0) splitLines[related] = id;
+      else splitLines.push(id);
+    }
+    if (gapZone() !== zoneBefore) location.value = 50;
+    finishedMessage = '';
+    syncGaps();
     updateControls();
   }
 
-  objectButtons.forEach((button) => button.addEventListener('click', () => chooseObject(button.dataset.object)));
+  function choosePassMode(next) {
+    passMode = next;
+    passModeButtons.forEach(button => button.setAttribute('aria-pressed', button.dataset.passMode === passMode));
+    byId('gap-fields').hidden = passMode !== 'gaps';
+    byId('split-fields').hidden = passMode !== 'split';
+    swapButton.hidden = passMode !== 'gaps';
+    if (mode === 'lines') byId('scene-hint').textContent = passMode === 'split' ? hint.split : hint.lines;
+    finishedMessage = '';
+    syncGaps();
+    updateControls();
+  }
+
+  function syncGaps() {
+    renderSplitLines();
+    if (passMode === 'split') {
+      scene.setSelection({ entry: splitLines, exit: [] });
+      return;
+    }
+    for (const select of selects) {
+      const slot = Number(select.dataset.slot);
+      select.value = gaps[slot];
+      for (const option of select.options) option.disabled = Boolean(option.value && gaps[slot ^ 1] === option.value);
+    }
+    scene.setSelection({ entry: [...gaps.slice(0, 2), ...(viaOn ? gaps.slice(4, 6) : [])], exit: gaps.slice(2, 4) });
+  }
+
+  function setGap(index, id) {
+    clearFocus();
+    const zoneBefore = gapZone();
+    if (id && gaps[index ^ 1] === id) gaps[index ^ 1] = '';
+    gaps[index] = id;
+    const order = slotOrder();
+    const empty = order.find(slot => !gaps[slot]);
+    nextPick = empty ?? order[(order.indexOf(index) + 1) % order.length];
+    if (gapZone() !== zoneBefore) location.value = 50;
+    finishedMessage = '';
+    syncGaps();
+    updateControls();
+  }
+
+  objectButtons.forEach(button => button.addEventListener('click', () => chooseObject(button.dataset.object)));
   connected.addEventListener('change', () => {
     recordEdit();
     state.connected = connected.checked;
-    showState();
+    if (state.connected && (object === 'left' || object === 'right')) object = 'risers';
+    refresh();
     save();
   });
-  straighten.addEventListener('click', () => {
-    recordEdit();
-    state.straighten = !state.straighten;
-    showState();
-    save();
+  modeButtons.forEach(button => button.addEventListener('click', () => chooseMode(button.dataset.modeButton)));
+  viewButtons.forEach(button => button.addEventListener('click', () => chooseView(button.dataset.view)));
+  selects.forEach(select => select.addEventListener('change', () => setGap(Number(select.dataset.slot), select.value)));
+  viaToggle.addEventListener('change', () => {
+    viaOn = viaToggle.checked;
+    for (const label of document.querySelectorAll('.via-slot')) label.hidden = !viaOn;
+    if (!viaOn) gaps[4] = gaps[5] = '';
+    nextPick = slotOrder().find(slot => !gaps[slot]) ?? 0;
+    finishedMessage = '';
+    syncGaps();
+    updateControls();
   });
-  modeButtons.forEach((button) => button.addEventListener('click', () => chooseMode(button.dataset.modeButton)));
-  viewButtons.forEach((button) => button.addEventListener('click', () => chooseView(button.dataset.view)));
-  selects.forEach((select, index) => select.addEventListener('change', () => setPair(index, select.value)));
+  location.addEventListener('input', updateControls);
+  const spacingInput = byId('row-spacing');
+  const spacingValue = byId('row-spacing-value');
+  spacingInput.value = Math.round(chordScale * 100);
+  spacingValue.value = spacingInput.value + '%';
+  spacingInput.addEventListener('input', () => {
+    chordScale = Number(spacingInput.value) / 100;
+    spacingValue.value = spacingInput.value + '%';
+    model = topology.createModel(buildConfig());
+    scene.setCanopyScale(model.canopyFrame.scale);
+    show();
+    updateControls();
+  });
+  spacingInput.addEventListener('change', () => {
+    try { localStorage.setItem(spacingKey, String(chordScale)); } catch {}
+  });
+  reverseBox.addEventListener('change', updateControls);
+  passModeButtons.forEach(button => button.addEventListener('click', () => choosePassMode(button.dataset.passMode)));
+  splitSelect.addEventListener('change', () => {
+    toggleSplitLine(splitSelect.value);
+    splitSelect.value = '';
+  });
+  swapButton.addEventListener('click', () => {
+    gaps = [...gaps.slice(2, 4), ...gaps.slice(0, 2), ...gaps.slice(4, 6)];
+    finishedMessage = '';
+    syncGaps();
+    updateControls();
+  });
+  clearButton.addEventListener('click', () => {
+    gaps = ['', '', '', '', '', ''];
+    splitLines = [];
+    nextPick = 0;
+    finishedMessage = '';
+    syncGaps();
+    updateControls();
+  });
   byId('zoom-in').addEventListener('click', () => scene.changeZoom(1.15));
   byId('zoom-out').addEventListener('click', () => scene.changeZoom(1 / 1.15));
 
@@ -324,130 +804,336 @@
     setWindowExpanded(false);
   });
 
-  for (const input of [...axes, fold]) {
-    let recorded = false;
-    input.addEventListener('change', () => { recorded = false; save(); });
-    input.addEventListener('input', () => {
-      if (animating) return;
-      if (!recorded) {
-        recordEdit();
-        recorded = true;
-      }
-      if (input === fold) {
-        state.fold = Number(fold.value) / 100;
-        byId('fold-value').value = fold.value + '%';
-      } else {
-        const axis = input.dataset.axis;
-        model.setRotationAxis(state, object, axis, radians(Number(input.value)));
-        input.nextElementSibling.value = input.value + '°';
-      }
-      scene.updateAssembly(state);
-      updateControls();
-    });
-  }
-
   function undo() {
     if (animating || !history.length) return;
+    stopPlaying();
     gesture = null;
+    preview = null;
+    clearFocus();
+    future.push({ state: structuredClone(state), dirty });
     ({ state, dirty } = history.pop());
     finishedMessage = 'Last change undone.';
-    showState();
+    refresh();
+    save();
+  }
+  function redo() {
+    if (animating || !future.length) return;
+    stopPlaying();
+    gesture = null;
+    preview = null;
+    clearFocus();
+    history.push({ state: structuredClone(state), dirty });
+    ({ state, dirty } = future.pop());
+    finishedMessage = 'Change redone.';
+    refresh();
     save();
   }
 
+  let randomSteps = 2;
+  const levelInputs = [...document.querySelectorAll('input[name="level"]')];
+  function chosenLevel() {
+    return readLevel(levelInputs.find(input => input.checked)?.value);
+  }
+  levelInputs.forEach(input => input.addEventListener('change', () => setRandomSteps(randomSteps)));
+  function setRandomSteps(value) {
+    randomSteps = Math.min(20, Math.max(1, value));
+    stepsValue.value = randomSteps;
+    byId('steps-minus').disabled = randomSteps <= 1;
+    byId('steps-plus').disabled = randomSteps >= 20;
+    byId('share-link').value = shareLink(randomSteps, chosenLevel());
+  }
+  byId('copy-link').addEventListener('click', async () => {
+    const field = byId('share-link');
+    try {
+      await navigator.clipboard.writeText(field.value);
+      byId('copy-link').textContent = 'Copied';
+    } catch {
+      field.select();
+      byId('copy-link').textContent = 'Press ⌘C';
+    }
+  });
+  byId('steps-minus').addEventListener('click', () => setRandomSteps(randomSteps - 1));
+  byId('steps-plus').addEventListener('click', () => setRandomSteps(randomSteps + 1));
+  randomButton.addEventListener('click', () => {
+    if (animating) return;
+    stopPlaying();
+    updateControls();
+    byId('copy-link').textContent = 'Copy link';
+    setRandomSteps(randomSteps);
+    randomDialog.returnValue = '';
+    randomDialog.showModal();
+    byId('steps-generate').focus();
+  });
+  randomDialog.addEventListener('close', () => {
+    if (randomDialog.returnValue !== 'generate') return;
+    openGroups.clear();
+    gesture = null;
+    preview = null;
+    recordEdit();
+    const level = chosenLevel();
+    const made = model.randomTangle(state, randomSteps, Math.random, level);
+    finishedMessage = 'Made a random tangle of ' + made + (made === 1 ? ' move' : ' moves') + ', level ' + model.levels[level] + '. Untangle it!';
+    refresh();
+    save();
+  });
+
   undoButton.addEventListener('click', undo);
-  window.addEventListener('keydown', (event) => {
-    if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.code !== 'KeyZ') return;
-    if (!animating && history.length) {
+  redoButton.addEventListener('click', redo);
+  window.addEventListener('keydown', event => {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+    const wantsRedo = (event.code === 'KeyZ' && event.shiftKey) || (event.code === 'KeyY' && !event.shiftKey);
+    const wantsUndo = event.code === 'KeyZ' && !event.shiftKey;
+    if (wantsRedo && !animating && future.length) {
+      event.preventDefault();
+      redo();
+    } else if (wantsUndo && !animating && history.length) {
       event.preventDefault();
       undo();
     }
   });
 
+  clearSelectionButton.addEventListener('click', () => setInspectedLines([]));
+
   resetButton.addEventListener('click', () => {
+    closeGuide();
     gesture = null;
+    preview = null;
     recordEdit();
     state = model.initialState();
     dirty = false;
-    setPair(0, '');
-    setPair(1, '');
+    object = 'canopy';
+    gaps = ['', '', '', '', '', ''];
+    viaOn = false;
+    viaToggle.checked = false;
+    for (const label of document.querySelectorAll('.via-slot')) label.hidden = true;
+    splitLines = [];
     nextPick = 0;
-    chooseView('iso');
+    focusedStep = null;
+    setInspectedLines([]);
+    reverseBox.checked = false;
+    finishedMessage = '';
+    scene.setTilt(null);
+    scene.setHover(null);
+    scene.setCut(null);
+    choosePassMode('gaps');
+    syncGaps();
     chooseMode('direct');
-    showState();
+    refresh();
+    chooseView('iso');
     save();
   });
 
+  function animate(duration, frame, done) {
+    animating = true;
+    updateControls();
+    const start = performance.now();
+    const length = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : duration;
+    function step(now) {
+      const t = length ? Math.min(1, (now - start) / length) : 1;
+      frame(t * t * (3 - 2 * t));
+      if (t < 1) requestAnimationFrame(step);
+      else {
+        animating = false;
+        done();
+        refresh();
+        save();
+      }
+    }
+    requestAnimationFrame(step);
+  }
+
+  function outcome(result, message) {
+    if (result.op) return message;
+    return state.ops.length ? message + ' It cancelled or merged with an earlier move.' : message + ' The lines are untangled.';
+  }
+
+  function grow(op, message) {
+    finishedMessage = message;
+    if (!op) {
+      refresh();
+      save();
+      return;
+    }
+    animate(650, t => {
+      op.grow = Math.max(0.02, t);
+      show();
+    }, () => { delete op.grow; });
+  }
+
+  function commitTwist(halfTurns, fromAngle) {
+    if (!halfTurns) {
+      if (!fromAngle) return;
+      const start = fromAngle;
+      animate(180, t => {
+        preview = model.twistPreview(state, object, start * (1 - t));
+        show();
+      }, () => { preview = null; });
+      return;
+    }
+    const target = halfTurns * Math.PI;
+    const start = fromAngle ?? 0;
+    animate(fromAngle === undefined ? 600 : 200, t => {
+      preview = model.twistPreview(state, object, start + (target - start) * t);
+      show();
+    }, () => {
+      preview = null;
+      recordEdit();
+      const result = model.addTwist(state, object, halfTurns);
+      finishedMessage = outcome(result, 'Twisted the ' + bodyNames[body()] + ' ' + (halfTurns > 0 ? 'clockwise' : 'counterclockwise') + ' by ' + Math.abs(halfTurns) * 180 + '°.');
+    });
+  }
+
+  function commitFlip(axis, turns) {
+    if (!turns) return;
+    recordEdit();
+    const result = model.addFlip(state, object, axis, turns);
+    const direction = axis === 'x' ? (turns > 0 ? 'Flipped forward' : 'Flipped back') : (turns > 0 ? 'Rolled left' : 'Rolled right');
+    const done = direction.split(' ');
+    grow(result.op, outcome(result, done[0] + ' the ' + bodyNames[body()] + ' ' + done[1] + ' by ' + Math.abs(turns) * 360 + '°.'));
+  }
+
+  opButtons.forEach(button => button.addEventListener('click', () => {
+    if (animating) return;
+    const turn = Number(button.dataset.turn);
+    if (button.dataset.op === 'twist') commitTwist(turn);
+    else commitFlip(button.dataset.axis, turn);
+  }));
+
+  passButton.addEventListener('click', () => {
+    if (animating) return;
+    const request = passRequest();
+    const error = model.validatePass(state, request);
+    if (error) {
+      finishedMessage = error;
+      updateControls();
+      return;
+    }
+    recordEdit();
+    const result = model.addPass(state, request);
+    const done = request.mode === 'split'
+      ? 'Passed the ' + bodyNames[body()] + ' between ' + request.lines.join(', ') + ' and the rest' + (request.reverse ? ' in reverse.' : '.')
+      : 'Passed the ' + bodyNames[body()] + ' through ' + request.entry.join('|') + ' and out through ' + request.exit.join('|') + '.';
+    grow(result.op, outcome(result, done));
+  });
+
+  function tiltObjects() {
+    const current = body();
+    if (current === 'canopy') return ['canopy'];
+    if (current === 'rig') return ['risers', 'left', 'right'];
+    return [current];
+  }
+
+  function nearestAxis(vector) {
+    const horizontal = new THREE.Vector3(vector.x, 0, vector.z);
+    if (Math.abs(horizontal.x) >= Math.abs(horizontal.z)) return { name: 'x', sign: Math.sign(horizontal.x) || 1, vector: new THREE.Vector3(Math.sign(horizontal.x) || 1, 0, 0) };
+    return { name: 'z', sign: Math.sign(horizontal.z) || 1, vector: new THREE.Vector3(0, 0, Math.sign(horizontal.z) || 1) };
+  }
+
   const canvas = scene.canvas;
-  canvas.addEventListener('contextmenu', (event) => event.preventDefault());
-  canvas.addEventListener('wheel', (event) => {
+  function pickedLine(event) {
+    const id = scene.pickLine(event);
+    return id && straightLines && model.zoneOf(id) === 'upper' ? model.strand(id).stem : id;
+  }
+  canvas.addEventListener('contextmenu', event => event.preventDefault());
+  canvas.addEventListener('wheel', event => {
     event.preventDefault();
     scene.changeZoom(Math.exp(-event.deltaY * 0.0013));
   }, { passive: false });
 
-  canvas.addEventListener('pointerdown', (event) => {
+  canvas.addEventListener('pointerdown', event => {
     if (gesture || (event.button !== 0 && event.button !== 2)) return;
     const primary = event.button === 0;
     const selecting = primary && mode === 'lines' && !animating;
-    const body = primary && !selecting && !animating ? scene.pickBody(event) : null;
-    if (body) chooseObject(body);
-    const pan = !primary || (!body && event.shiftKey);
+    const picked = primary && !selecting && !animating ? scene.pickBody(event) : null;
+    if (picked) chooseObject(picked);
+    const pan = !primary || (!picked && event.shiftKey);
     let action = 'orbit';
     if (pan) action = 'pan';
-    else if (body) action = mode === 'move' ? 'move' : 'rotate';
+    else if (picked) action = mode === 'move' ? 'move' : 'rotate';
     gesture = {
-      id: event.pointerId, x: event.clientX, y: event.clientY,
-      startX: event.clientX, startY: event.clientY, distance: 0,
-      action, object, selecting: selecting && !pan, edited: false,
-      viewRotation: action === 'rotate' ? scene.viewRotation() : null,
+      id: event.pointerId, x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY,
+      distance: 0, action, selecting: selecting && !pan, edited: false, kind: null, angle: 0,
     };
     canvas.setPointerCapture(event.pointerId);
   });
 
-  canvas.addEventListener('pointermove', (event) => {
+  canvas.addEventListener('pointermove', event => {
     if (mode === 'lines' && !gesture) {
-      const id = scene.pickLine(event);
+      const id = pickedLine(event);
       tip.hidden = !id;
-      tip.textContent = model.stems.has(id) ? id + ' · lower line' : id || '';
+      const name = straightLines ? (id === 'C' ? 'Centre line' : 'Line ' + id) : id + (model.zoneOf(id) === 'lower' ? ' · lower line' : ' · upper line');
+      tip.textContent = id ? name : '';
       tip.style.left = Math.min(event.offsetX, viewport.clientWidth - tip.offsetWidth - 13) + 'px';
       tip.style.top = Math.min(event.offsetY, viewport.clientHeight - 33) + 'px';
       scene.setHover(id);
       return;
     }
     if (!gesture || event.pointerId !== gesture.id) return;
-    let dx = event.clientX - gesture.x;
-    let dy = event.clientY - gesture.y;
-    const firstMove = gesture.distance < 3;
+    const dx = event.clientX - gesture.x;
+    const dy = event.clientY - gesture.y;
     gesture.x = event.clientX;
     gesture.y = event.clientY;
     gesture.distance += Math.abs(dx) + Math.abs(dy);
     if (gesture.distance < 3) return;
-    if (firstMove) {
-      dx = event.clientX - gesture.startX;
-      dy = event.clientY - gesture.startY;
-    }
-
     if (gesture.action === 'pan') {
       scene.pan(dx, dy);
       return;
     }
     if (gesture.action === 'orbit' || animating) {
-      viewButtons.forEach((button) => button.setAttribute('aria-pressed', 'false'));
+      viewButtons.forEach(button => button.setAttribute('aria-pressed', 'false'));
       scene.orbit(dx, dy);
       return;
     }
-
-    if (!gesture.edited) {
-      recordEdit();
-      gesture.edited = true;
-    }
     if (gesture.action === 'move') {
-      model.translate(state, gesture.object, scene.screenOffset(dx, dy, event.shiftKey));
-    } else {
-      const drag = event.shiftKey ? [0, 0, dx] : [dy, dx, 0];
-      model.rotateFromView(state, gesture.object, gesture.viewRotation, model.vector(drag).multiplyScalar(0.011));
+      const current = body();
+      if (current !== 'canopy' && current !== 'rig') {
+        finishedMessage = 'Move works on the canopy and the rig. Connect the risers to move them together.';
+        updateControls();
+        return;
+      }
+      if (!gesture.edited) {
+        recordEdit();
+        gesture.edited = true;
+      }
+      const offset = scene.screenOffset(dx, dy, event.shiftKey);
+      const key = current === 'canopy' ? 'canopy' : 'rig';
+      const next = state.offsets[key].map((value, i) => value + offset.getComponent(i));
+      const other = state.offsets[key === 'canopy' ? 'rig' : 'canopy'];
+      const height = key === 'canopy' ? next[1] - other[1] : other[1] - next[1];
+      if (height < -2.5) next[1] = key === 'canopy' ? other[1] - 2.5 : other[1] + 2.5;
+      state.offsets[key] = next;
+      show();
+      return;
     }
-    showState();
+    if (!gesture.kind) {
+      const totalX = event.clientX - gesture.startX;
+      const totalY = event.clientY - gesture.startY;
+      if (Math.hypot(totalX, totalY) < 6) return;
+      const { right, toward } = scene.screenAxes();
+      if (event.shiftKey) {
+        gesture.kind = 'flip';
+        gesture.axis = nearestAxis(toward);
+        gesture.useX = true;
+      } else if (Math.abs(totalX) > Math.abs(totalY)) {
+        gesture.kind = 'twist';
+        gesture.sign = Math.sign(-toward.z * right.x + toward.x * right.z) || 1;
+      } else {
+        gesture.kind = 'flip';
+        gesture.axis = nearestAxis(right);
+        gesture.useX = false;
+      }
+    }
+    if (gesture.kind === 'twist') {
+      gesture.angle += dx * dragTurnRate * gesture.sign;
+      preview = model.twistPreview(state, object, gesture.angle);
+      show();
+    } else {
+      gesture.angle += (gesture.useX ? dx : dy) * dragTurnRate;
+      scene.setTilt({ objects: tiltObjects(), axis: gesture.axis.vector, angle: gesture.angle });
+      const turns = Math.round(gesture.angle / (Math.PI * 2));
+      finishedMessage = turns ? 'Release to ' + (gesture.axis.name === 'x' ? 'flip' : 'roll') + ' by ' + turns * 360 + '°.' : 'Keep dragging for a full turn.';
+      updateControls();
+    }
   });
 
   canvas.addEventListener('pointerleave', () => {
@@ -455,133 +1141,50 @@
     scene.setHover(null);
   });
 
-  canvas.addEventListener('pointerup', (event) => {
+  canvas.addEventListener('pointerup', event => {
     if (!gesture || event.pointerId !== gesture.id) return;
+    if (mode === 'direct' && gesture.action === 'orbit' && gesture.distance < 3 && !animating) {
+      const id = pickedLine(event);
+      if (id) inspectLine(id);
+    }
     if (gesture.selecting && gesture.distance < 3 && !animating) {
-      const id = scene.pickLine(event);
-      if (id) {
-        const index = pair.indexOf(id);
-        if (index >= 0) {
-          setPair(index, '');
-          nextPick = index;
-        } else {
-          setPair(nextPick, id);
-        }
+      const id = pickedLine(event);
+      if (id && passMode === 'split') toggleSplitLine(id);
+      else if (id) {
+        const order = slotOrder();
+        const filled = order.filter(slot => gaps[slot] === id);
+        const open = order.find(slot => !gaps[slot]);
+        const stemOf = line => model.strand(line)?.stem;
+        const related = order.find(slot => gaps[slot] && (stemOf(id) === gaps[slot] || stemOf(gaps[slot]) === id));
+        if (filled.length && (open === undefined || filled.some(slot => (slot ^ 1) === open))) {
+          const slot = filled[filled.length - 1];
+          setGap(slot, '');
+          nextPick = slot;
+        } else if (!filled.length && related !== undefined) setGap(related, id);
+        else setGap(open ?? nextPick, id);
       }
     }
     finishGesture();
   });
 
-  canvas.addEventListener('lostpointercapture', (event) => {
+  canvas.addEventListener('lostpointercapture', event => {
     if (gesture?.id === event.pointerId) finishGesture();
   });
 
   function finishGesture() {
-    if (gesture.edited) save();
+    const done = gesture;
     gesture = null;
-  }
-
-  function animate(sample, commit) {
-    if (animating) return;
-    gesture = null;
-    recordEdit();
-    animating = true;
-    chooseMode('direct');
-    updateControls();
-    const start = performance.now();
-    const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1500;
-    function frame(now) {
-      const t = duration ? model.clamp((now - start) / duration, 0, 1) : 1;
-      if (t < 1) {
-        scene.updateAssembly(sample(t * t * (3 - 2 * t)), true);
-        requestAnimationFrame(frame);
-      } else {
-        commit();
-        animating = false;
-        showState();
-        save();
-      }
+    if (done.action === 'move' && done.edited) save();
+    if (done.kind === 'twist') commitTwist(Math.round(done.angle / Math.PI), done.angle);
+    if (done.kind === 'flip') {
+      scene.setTilt(null);
+      finishedMessage = '';
+      commitFlip(done.axis.name, Math.round(done.axis.sign * done.angle / (Math.PI * 2)));
+      updateControls();
     }
-    requestAnimationFrame(frame);
   }
 
-  turnButtons.forEach(button => button.addEventListener('click', () => {
-    const angle = Number(button.dataset.turn) * Math.PI * 2;
-    const axis = button.dataset.turnAxis;
-    const both = object === 'risers';
-    const canopy = object === 'canopy';
-    const start = model.centerOf(state, object);
-    const other = model.centerOf(state, canopy ? 'risers' : 'canopy');
-    animate(t => {
-      const next = structuredClone(state);
-      next.spine = ['risers', 'canopy'].map(key => model.centerOf(state, key).toArray());
-      model.rotate(next, object, axis, angle * t);
-      if (axis === 'x' && (both || canopy)) {
-        const sweep = Math.sin(Math.PI * t) ** 2;
-        const delta = other.clone().sub(start).multiplyScalar(sweep * (both ? 0.55 : 1));
-        delta.z += Math.sin(angle * t) * 1.4;
-        if (canopy) next.fold += (1 - next.fold) * sweep;
-        model.translate(next, object, delta);
-      }
-      return next;
-    }, () => model.rotate(state, object, axis, angle));
-  }));
-
-  function passThroughPair(tumble) {
-    if (animating || !validPair() || (tumble && !canTumbleSingleRiser())) return;
-    const pass = { object, pair: [...pair], location: Number(location.value) / 100,
-      turns: reverse.checked ? -1 : 1 };
-    if (tumble) pass.kind = 'riser-tumble';
-    const finalState = structuredClone(state);
-    model.addPass(finalState, pass);
-    const reversing = finalState.passes.length < state.passes.length;
-    const paths = model.routes(state);
-    const [a, b] = pair.map(id => {
-      const points = model.pathFor(paths, id);
-      return points[Math.round(pass.location * (points.length - 1))];
-    });
-    const center = a.clone().lerp(b, 0.5);
-    const harness = state.connected && object === 'risers' ? model.harnessFrame(state) : null;
-    const guided = harness || object === 'canopy' || tumble || model.passRange(pair) === model.lowerPass;
-    const start = harness ? harness.center : model.centerOf(state, object);
-    const across = b.clone().sub(a);
-    if (across.lengthSq() < 1e-8) across.set(1, 0, 0);
-    across.normalize();
-    const normal = across.clone().cross(Math.abs(across.y) < 0.95
-      ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1)).normalize();
-    const radius = harness ? Math.hypot(Math.max(0.6, harness.span / 2 + 0.1), 0.7) : 0.85;
-    animate(t => {
-      const next = structuredClone(state);
-      next.spine = ['risers', 'canopy'].map(key => model.centerOf(state, key).toArray());
-      const travel = Math.sin(Math.PI * t) ** 2;
-      const offset = center.clone().sub(start).multiplyScalar(travel);
-      offset.addScaledVector(normal, -Math.sin(2 * Math.PI * t) * pass.turns * Math.max(1, radius));
-      if (t > 0.5) offset.addScaledVector(across, 2 * radius * Math.sin(2 * Math.PI * t) ** 2);
-      model.translate(next, object, offset);
-      if (object === 'canopy') next.fold += (1 - next.fold) * travel;
-      if (tumble) {
-        model.rotate(next, object, 'x', pass.turns * Math.PI * 2 * t);
-        next.angles[object].x = state.angles[object].x;
-      }
-      const progress = guided ? model.clamp((t - 0.68) / 0.32, 0, 1) : t;
-      if (guided && t > 0.32 && t < 0.68) {
-        const opening = Math.sin(Math.PI * (t - 0.32) / 0.36) ** 2;
-        next.previewGap = { pair: pass.pair, location: pass.location, across: across.toArray(),
-          center: center.toArray(), clearance: 2.2 * radius, opening };
-      }
-      if (reversing) next.passes.at(-1).progress = 1 - progress;
-      else next.passes.push({ ...pass, progress });
-      return next;
-    }, () => {
-      state = finalState;
-      finishedMessage = (tumble ? 'Riser flipped through ' : 'Passed through ') + pass.pair.join(' and ') + '.';
-    });
-  }
-
-  passButton.addEventListener('click', () => passThroughPair(false));
-  tumblePassButton.addEventListener('click', () => passThroughPair(true));
-
-  selects[0].value = '';
-  selects[1].value = '';
-  showState();
+  syncGaps();
+  chooseMode('direct');
+  refresh();
 })();

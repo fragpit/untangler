@@ -16,7 +16,7 @@
   </script>
   <link rel="stylesheet" href="styles.css">
   <script defer src="vendor/three.min.js"></script>
-  <script defer src="model.js"></script>
+  <script defer src="topology.js"></script>
   <script defer src="scene.js"></script>
   <script defer src="app.js"></script>
 </head>
@@ -34,8 +34,10 @@
       </div>
       <span class="header-divider"></span>
       <span class="header-description">Line set editor</span>
-      <a class="manual-link" href="Докс/PD_Horizon_120-150_Line_Trim_Chart.pdf" target="_blank"
-        rel="noopener">PD line trim chart <span aria-hidden="true">↗</span></a>
+      <label class="canopy-pick" for="canopy-select"><span>Canopy</span>
+        <select id="canopy-select"></select></label>
+      <a class="manual-link" id="manual-link" href="docs/PD_Horizon_120-150_Line_Trim_Chart.pdf" target="_blank"
+        rel="noopener"><span id="manual-label">PD line trim chart</span> <span aria-hidden="true">↗</span></a>
       <button type="button" class="button theme-toggle" id="theme" aria-label="Dark theme"
         aria-pressed="false" title="Switch to dark theme">
         <svg class="moon-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M16.9 12A7.1 7.1 0 0 1 8 3.1 7.2 7.2 0 1 0 16.9 12Z"/></svg>
@@ -47,12 +49,18 @@
   <main class="workspace">
     <div class="workspace-heading">
       <div>
-        <p class="model-type">Performance Designs <span></span> 7-cell canopy</p>
-        <h1>PD Horizon 150</h1>
+        <p class="model-type"><b id="model-maker">Performance Designs</b> <span></span> <b id="model-kind">7-cell canopy</b></p>
+        <h1 id="model-name">PD Horizon 150</h1>
       </div>
       <div class="history">
-        <button type="button" class="button" id="undo" disabled>
+        <button type="button" class="button" id="random" title="Make a random tangle to untangle">
+          <span class="history-icon" aria-hidden="true">⚄</span> Generate random
+        </button>
+        <button type="button" class="button" id="undo" disabled title="Undo (⌘Z / Ctrl+Z)">
           <span class="history-icon" aria-hidden="true">↶</span> Undo
+        </button>
+        <button type="button" class="button" id="redo" disabled title="Redo (⇧⌘Z / Ctrl+Y)">
+          <span class="history-icon" aria-hidden="true">↷</span> Redo
         </button>
         <button type="button" class="button" id="reset" disabled>
           <span class="history-icon" aria-hidden="true">↺</span> Reset
@@ -78,6 +86,10 @@
                 Select lines
               </button>
             </div>
+            <button type="button" class="clear-selection" id="clear-selection" title="Remove the highlight from all lines" hidden>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
+              <span id="clear-selection-label">Clear selection</span>
+            </button>
           </div>
           <div class="view-presets" role="group" aria-label="View controls">
             <button type="button" data-view="iso" title="3D view" aria-pressed="true">3D</button>
@@ -106,6 +118,27 @@
       </section>
 
       <aside class="inspector" aria-label="Model controls">
+        <section class="inspector-section guide" aria-labelledby="guide-title">
+          <h2 id="guide-title">How to untangle</h2>
+          <p class="support-text" id="guide-intro">Do not look at the whole tangle. Start at the rig and take only the first knot above it.</p>
+          <div id="guide-step" aria-live="polite" hidden>
+            <p class="guide-count" id="guide-count"></p>
+            <dl class="guide-facts">
+              <dt>Look</dt>
+              <dd><ul class="guide-bundles" id="guide-bundles"></ul><span id="guide-look"></span></dd>
+              <dt>Why</dt>
+              <dd id="guide-why"></dd>
+              <dt>Do</dt>
+              <dd class="guide-do" id="guide-do"></dd>
+            </dl>
+          </div>
+          <button type="button" class="primary-button" id="guide-next"><span id="guide-next-label">Show the first knot</span><span aria-hidden="true">→</span></button>
+          <div class="guide-actions">
+            <button type="button" class="button" id="guide-play" title="Make every step by itself, with a pause to look at each knot">Play all steps</button>
+            <button type="button" class="button" id="guide-hide" hidden>Hide</button>
+          </div>
+        </section>
+
         <section class="inspector-section">
           <h2>Object</h2>
           <div class="object-buttons" role="group" aria-label="Select an object">
@@ -116,53 +149,102 @@
           </div>
           <label class="connection-control"><input type="checkbox" id="connected" checked> Risers connected</label>
 
-          <div class="control-label">Rotation axes</div>
-          <div class="axes">
-            <label class="axis"><span class="axis-name axis-x">X</span><input type="range" min="-720" max="720" step="1" value="0" data-axis="x" aria-label="Rotate around X"><output>0°</output></label>
-            <label class="axis"><span class="axis-name axis-y">Y</span><input type="range" min="-720" max="720" step="1" value="0" data-axis="y" aria-label="Rotate around Y"><output>0°</output></label>
-            <label class="axis"><span class="axis-name axis-z">Z</span><input type="range" min="-720" max="720" step="1" value="0" data-axis="z" aria-label="Rotate around Z"><output>0°</output></label>
-          </div>
-          <div class="maneuver" role="group" aria-label="Twist">
-            <span>Twist</span>
-            <button type="button" class="button" data-turn-axis="y" data-turn="-1" aria-label="Twist −360°">−360°</button>
-            <button type="button" class="button" data-turn-axis="y" data-turn="1" aria-label="Twist +360°">+360°</button>
+          <div class="maneuver" role="group" aria-label="Twist, seen from above">
+            <span title="Rotation around the vertical axis, seen from above">Twist</span>
+            <button type="button" class="button" data-op="twist" data-turn="-1" aria-label="Twist counterclockwise 180°" title="Counterclockwise, seen from above">↺ 180°</button>
+            <button type="button" class="button" data-op="twist" data-turn="1" aria-label="Twist clockwise 180°" title="Clockwise, seen from above">↻ 180°</button>
           </div>
           <div class="maneuver" role="group" aria-label="Flip">
-            <span>Flip</span>
-            <button type="button" class="button" data-turn-axis="x" data-turn="-1" aria-label="Flip −360°">−360°</button>
-            <button type="button" class="button" data-turn-axis="x" data-turn="1" aria-label="Flip +360°">+360°</button>
+            <span title="Full turn through the lines, the top moves forward or back">Flip</span>
+            <button type="button" class="button" data-op="flip" data-axis="x" data-turn="-1" aria-label="Flip back 360°">Back</button>
+            <button type="button" class="button" data-op="flip" data-axis="x" data-turn="1" aria-label="Flip forward 360°">Forward</button>
           </div>
-          <label class="fold-control" id="fold-control">
-            <span>Fold canopy</span>
-            <input type="range" id="fold" min="0" max="100" value="0">
-            <output id="fold-value">0%</output>
+          <div class="maneuver" role="group" aria-label="Roll">
+            <span title="Full turn through the lines, the top moves left or right">Roll</span>
+            <button type="button" class="button" data-op="flip" data-axis="z" data-turn="1" aria-label="Roll left 360°">Left</button>
+            <button type="button" class="button" data-op="flip" data-axis="z" data-turn="-1" aria-label="Roll right 360°">Right</button>
+          </div>
+          <label class="row-spacing" for="row-spacing">
+            <span title="Stretches the canopy from the leading edge to the tail so the A, B, C and D rows of lines move apart; does not change the tangle">Row spacing</span>
+            <input type="range" id="row-spacing" min="100" max="160" step="5" value="100">
+            <output id="row-spacing-value">100%</output>
           </label>
-          <button type="button" class="button straighten-button" id="straighten" aria-pressed="false"
-            title="Reduce slack while keeping line twists and passes">Straighten lines</button>
         </section>
 
         <section class="inspector-section pass-section">
           <h2>Pass through lines</h2>
-          <p class="support-text">Choose two lower lines or two upper lines from the lists or in Select lines mode.</p>
-          <div class="pair">
-            <label><span><i aria-hidden="true"></i>Line 1</span><select id="line-a"></select></label>
-            <label><span><i aria-hidden="true"></i>Line 2</span><select id="line-b"></select></label>
+          <div class="pass-mode" role="group" aria-label="How to choose the pass">
+            <button type="button" data-pass-mode="gaps" aria-pressed="true">Through two gaps</button>
+            <button type="button" data-pass-mode="split" aria-pressed="false">Lines vs the rest</button>
           </div>
-          <details class="pass-details">
-            <summary>Pass height and direction</summary>
-            <label class="location-label" for="location">Lower <input type="range" id="location" min="68" max="92" value="78" aria-label="Pass height above the cascade"> Higher</label>
+          <div id="gap-fields">
+            <p class="support-text">Pick two lines for the entry gap and two for the exit gap, all lower or all upper. A line may belong to two gaps: entering and leaving beside the same line passes the body around it. Click lines in Select lines mode or use the lists.</p>
+            <label class="direction-label"><input type="checkbox" id="via-toggle"> Bend through a middle gap</label>
+            <div class="pair">
+              <label><span><i class="entry-dot" aria-hidden="true"></i>Entry 1</span><select data-slot="0"></select></label>
+              <label><span><i class="entry-dot" aria-hidden="true"></i>Entry 2</span><select data-slot="1"></select></label>
+              <label class="via-slot" hidden><span><i class="via-dot" aria-hidden="true"></i>Middle 1</span><select data-slot="4"></select></label>
+              <label class="via-slot" hidden><span><i class="via-dot" aria-hidden="true"></i>Middle 2</span><select data-slot="5"></select></label>
+              <label><span><i class="exit-dot" aria-hidden="true"></i>Exit 1</span><select data-slot="2"></select></label>
+              <label><span><i class="exit-dot" aria-hidden="true"></i>Exit 2</span><select data-slot="3"></select></label>
+            </div>
+          </div>
+          <div id="split-fields" hidden>
+            <p class="support-text">Pick the lines that stay on one side of the passing body, all lower or all upper. Every other line stays on the other side.</p>
+            <ul class="split-lines" id="split-lines" aria-label="Lines on one side"></ul>
+            <label class="split-add"><span>Add a line</span><select id="split-add"></select></label>
             <label class="direction-label"><input type="checkbox" id="reverse"> Reverse direction</label>
-          </details>
+          </div>
+          <label class="location-label" for="location">Lower <input type="range" id="location" min="0" max="100" value="50" aria-label="Pass height"> Higher</label>
+          <div class="pass-actions">
+            <button type="button" class="button" id="swap" title="Pass in the opposite direction">⇄ Swap entry and exit</button>
+            <button type="button" class="button" id="clear-gaps">Clear</button>
+          </div>
           <button type="button" class="primary-button" id="pass" disabled>
             <span id="pass-label">Pass canopy through</span><span aria-hidden="true">→</span>
           </button>
-          <button type="button" class="button" id="pass-tumble" hidden disabled>Riser flip-through</button>
-          <p class="pass-message" id="pass-message" role="status">Select two different lines.</p>
+          <p class="pass-message" id="pass-message" role="status">Choose the entry and exit gaps.</p>
+        </section>
+
+        <section class="inspector-section">
+          <h2>Operations</h2>
+          <p class="support-text">Every move in the order you made it. A move undone by a later one is crossed out. Use Undo to take back the last move.</p>
+          <ol class="ops-list" id="ops-list"></ol>
         </section>
       </aside>
     </div>
 
-    <p class="model-note">Training model based on the HZ-150 line trim chart. Canopy shape and cascade junction heights are approximate. Your actions create line crossings.</p>
+    <p class="model-note"><span id="model-note">Training model based on the HZ-150 line trim chart. Canopy shape and cascade junction heights are schematic.</span> Every line crossing comes from the operations list.</p>
   </main>
+
+  <dialog class="dialog" id="random-dialog" aria-labelledby="random-title">
+    <form method="dialog">
+      <h2 id="random-title">Random tangle</h2>
+      <p class="support-text">Choose how many random moves to make. The current lines are replaced; Undo brings them back.</p>
+      <fieldset class="levels">
+        <legend>Difficulty</legend>
+        <label><input type="radio" name="level" value="1" checked> <span><b>AFF</b> · symmetric flips through the centre and twists of both risers</span></label>
+        <label><input type="radio" name="level" value="2"> <span><b>Living Legend (200 jumps)</b> · adds passes front to back between mirrored pairs of lines</span></label>
+        <label><input type="radio" name="level" value="3"> <span><b>Nightmare</b> · every kind of move</span></label>
+      </fieldset>
+      <div class="stepper" role="group" aria-label="Number of moves">
+        <button type="button" class="button" id="steps-minus" aria-label="Fewer moves">−</button>
+        <output id="steps-value" aria-live="polite">2</output>
+        <button type="button" class="button" id="steps-plus" aria-label="More moves">+</button>
+        <span>moves</span>
+      </div>
+      <label class="share-link">
+        <span>Share a link: each opening makes a new random tangle</span>
+        <span class="share-row">
+          <input type="text" id="share-link" readonly aria-label="Link to this random tangle">
+          <button type="button" class="button" id="copy-link">Copy link</button>
+        </span>
+      </label>
+      <div class="dialog-actions">
+        <button type="submit" class="button" value="cancel">Cancel</button>
+        <button type="submit" class="primary-button" value="generate" id="steps-generate"><span>Generate</span><span aria-hidden="true">→</span></button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>
