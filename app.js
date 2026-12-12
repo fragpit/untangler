@@ -25,7 +25,7 @@
   byId('model-name').textContent = meta.name;
   byId('model-note').textContent = meta.note;
   byId('manual-label').textContent = meta.chart.label;
-  byId('manual-link').href = meta.chart.href;
+  byId('manual-link').href = window.location.protocol === 'file:' ? meta.chart.local : meta.chart.href;
   document.title = meta.name + ' | Untangler';
   const canopySelect = byId('canopy-select');
   for (const item of topology.canopies) canopySelect.append(new Option(item.label, item.id));

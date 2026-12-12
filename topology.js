@@ -77,7 +77,10 @@
       lowerGroups: { AB: 'Lower A/B lines', CD: 'Lower C/D lines', brake: 'Lower brake lines' },
       meta: {
         maker: 'Performance Designs', type: '7-cell canopy', name: 'PD Horizon 150', shape: 'wing',
-        chart: { label: 'PD line trim chart', href: 'docs/PD_Horizon_120-150_Line_Trim_Chart.pdf' },
+        chart: {
+          label: 'PD line trim chart', local: 'docs/PD_Horizon_120-150_Line_Trim_Chart.pdf',
+          href: 'https://www.performancedesigns.com/_files/ugd/cc1125_46d956948a8942698bde8dc2b34f066c.pdf',
+        },
         note: 'Training model based on the HZ-150 line trim chart. Canopy shape and cascade junction heights are schematic.',
       },
       harness: 'skydive', riserPose: { left: [-riserX, -2.85, 0], right: [riserX, -2.85, 0] },
@@ -133,7 +136,10 @@
       id: 'comma110', groups, stems, leaves, mirroredPairs, singleRiser: true, cascades: false,
       meta: {
         maker: 'Davinci', type: 'Round reserve, 16 gores', name: 'Davinci Comma 110', shape: 'round',
-        chart: { label: 'Comma manual', href: 'docs/Davinci_Comma_Rescue_Manual.pdf' },
+        chart: {
+          label: 'Comma manual', local: 'docs/Davinci_Comma_Rescue_Manual.pdf',
+          href: 'https://flydavinci.com/site/assets/files/1398/comma_users_manual-191101-eng.pdf',
+        },
         note: 'Training model based on the Comma 110 user manual: 16 gores, 6.10 m lines, a pulled down apex and a single riser. Canopy shape is schematic.',
       },
       round: { count, skirtRadius, apexDrop, unit },
@@ -212,7 +218,10 @@
       lowerGroups: { middle: 'Lower middle lines', wing: 'Lower wing lines', brake: 'Lower brake lines' },
       meta: {
         maker: 'High Adventure', type: 'Rogallo reserve, 18 panels', name: 'Beamer 3', shape: 'rogallo',
-        chart: { label: 'Beamer 3 manual', href: 'docs/Beamer_3_manual_en.pdf' },
+        chart: {
+          label: 'Beamer 3 manual', local: 'docs/Beamer_3_manual_en.pdf',
+          href: 'https://beamer.highadventure.ch/downloads/paragliding-reserve-parachutes/high-adventure-beamer-3-owners-manual.pdf',
+        },
         note: 'Training model based on the Beamer 3 manual: two risers joined by a cord, middle lines 9x2 joining above the risers, 9 wing lines and a brake line per side. Lengths and canopy shape are schematic.',
       },
       rogallo: shape,
@@ -355,7 +364,10 @@
       lowerGroups: { A: 'Lower A lines', B: 'Lower B lines', C: 'Lower C lines', D: 'Lower D lines', stabilo: 'Stabilo line', brake: 'Main brake lines' },
       meta: {
         maker: 'U-Turn', type: 'Acro paraglider, 50 cells', name: 'U-Turn Blackout Plus 18', shape: 'paraglider',
-        chart: { label: 'Blackout Plus manual', href: 'docs/U-Turn_Blackout_Plus_manual.pdf' },
+        chart: {
+          label: 'Blackout Plus manual', local: 'docs/U-Turn_Blackout_Plus_manual.pdf',
+          href: 'https://u-turn.de/wp-content/uploads/2025/01/U-Turn-BLACKOUT-plus-manual-rev-1.2.pdf',
+        },
         note: 'Training model based on the Linecode-Info plan of the Blackout Plus manual: four risers, 12 main lines, a stabilo line and a main brake line per side. Upper lines start at the first fork; their own forks near the canopy are drawn with them. Arc, profile and fork heights are schematic.',
       },
       paraglider: shape, riserLinks: Object.values(links), harness: 'paraglider',
