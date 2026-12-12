@@ -1381,12 +1381,14 @@
         if (op.kind === 'flip') guide.second = ids(placed.clusters[1].members);
         guide.arrow = arrowAcross(cfg, point, dir, op.turns < 0).map(world);
       } else if (passBend(placed, cfg, zone)) {
-        guide.first = [...op.entry, ...op.via];
-        guide.second = [...op.exit];
+        const [from, to] = op.turns < 0 ? [op.exit, op.entry] : [op.entry, op.exit];
+        guide.first = [...from, ...op.via];
+        guide.second = [...to];
         guide.arrow = bendArrow(passBend(placed, cfg, zone), cfg).map(world);
+        if (op.turns < 0) guide.arrow.reverse();
       } else {
-        guide.first = [...op.entry];
-        guide.second = [...op.exit];
+        guide.first = [...(op.turns < 0 ? op.exit : op.entry)];
+        guide.second = [...(op.turns < 0 ? op.entry : op.exit)];
         guide.arrow = gapArrow(placed, cfg, zone).map(world);
       }
       return guide;

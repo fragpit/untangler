@@ -1023,10 +1023,18 @@ test('a pass that bends through a middle gap keeps its path in the history', () 
   assert.equal(model.validatePass(state, request), null);
   model.addPass(state, request);
   assert.deepEqual(state.log.at(-1).action.via, request.via);
-  assert.equal(model.actionGuide(state, state.log.at(-1).action).arrow.length, 5, 'the arrow bends with the path');
+  const original = model.actionGuide(state, state.log.at(-1).action);
+  assert.equal(original.arrow.length, 5, 'the arrow bends with the path');
   const step = model.nextStep(state);
+  const undo = model.actionGuide(state, step.action);
+  assert.deepEqual(undo.arrow, original.arrow.toReversed());
+  assert.deepEqual(undo.first, [...request.exit, ...request.via]);
+  assert.deepEqual(undo.second, request.entry);
+  const manual = structuredClone(state);
+  model.addPass(manual, { ...request, entry: request.exit, exit: request.entry });
   model.applyStep(state, step.action);
   assert.equal(state.ops.length, 0);
+  assert.deepEqual(manual.ops, state.ops);
 });
 
 test('undo and redo steps survive saving and loading', () => {
