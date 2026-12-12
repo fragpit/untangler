@@ -9,8 +9,7 @@ function createLayoutStorage(model, report, getStorage = () => localStorage) {
       if (raw !== null) {
         const state = JSON.parse(raw);
         if (!model.validState(state)) throw new Error('Invalid layout');
-        for (const op of state.ops) delete op.grow;
-        model.tidy(state);
+        model.restore(state);
         session.state = state;
         session.dirty = true;
       }

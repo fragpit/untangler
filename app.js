@@ -124,16 +124,6 @@
     if (gesture?.edited || animating) save();
   });
 
-  function seededRandom(seed) {
-    let value = seed >>> 0;
-    return () => {
-      value = (value + 0x6d2b79f5) >>> 0;
-      let mixed = Math.imul(value ^ (value >>> 15), 1 | value);
-      mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
-      return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
-    };
-  }
-
   function shareLink(steps, level) {
     const url = new URL(window.location.href);
     url.search = '';
@@ -157,7 +147,7 @@
     const level = readLevel(query.get('level'));
     rememberState();
     state = model.initialState(true);
-    const made = model.randomTangle(state, steps, Number.isFinite(seed) ? seededRandom(seed) : Math.random, level);
+    const made = model.randomTangle(state, steps, Number.isFinite(seed) ? topology.seededRandom(seed) : Math.random, level);
     dirty = true;
     sharedMessage = 'Opened a random tangle of ' + made + (made === 1 ? ' move' : ' moves') + ', level ' + model.levels[level] + '. Untangle it!';
     window.history.replaceState(null, '', window.location.pathname);

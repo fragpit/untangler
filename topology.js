@@ -15,6 +15,16 @@
   const lerp = (a, b, t) => a + (b - a) * t;
   const cross = (d, q) => d[0] * q[1] - d[1] * q[0];
 
+  function seededRandom(seed) {
+    let value = seed >>> 0;
+    return () => {
+      value = (value + 0x6d2b79f5) >>> 0;
+      let mixed = Math.imul(value ^ (value >>> 15), 1 | value);
+      mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+      return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
   const rowPositions = [0.06, 0.33, 0.62, 0.86];
   const rowLengths = [285.6, 292.6, 310.7, 336.3];
 
@@ -1122,7 +1132,8 @@
       return factors
         .map(factor => ({ ...factor, key: factor.set.join(',') }))
         .filter(factor => factor.set.length > 1 && !cascadeKeys.has(factor.key))
-        .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+        .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+        .map((factor, i) => ({ ...factor, sources: op.sources?.[i] ?? [op.seq] }));
     }
 
     function factorsCommute(a, b) {
@@ -1169,12 +1180,12 @@
       return a.length === b.length && a.every((factor, i) => factor.key === b[i].key);
     }
 
-    function cancelContributions(state, a, b, key) {
-      if (!state.log?.length || a === b) return;
-      const entries = state.log.filter(entry => entry.active && entry.remaining?.[key]);
-      const owned = seq => entries.filter(entry => (entry.owner ?? entry.n) === seq);
-      const first = owned(a);
-      const second = owned(b);
+    function mergeContributions(state, a, b) {
+      const { key } = a;
+      const entries = new Map((state.log ?? []).map(entry => [entry.n, entry]));
+      const contributors = factor => factor.sources.map(n => entries.get(n)).filter(entry => entry?.remaining?.[key]);
+      const first = contributors(a);
+      const second = contributors(b);
       while (first.length && second.length) {
         const x = first.at(-1);
         const y = second.at(-1);
@@ -1189,14 +1200,12 @@
         const earlier = x.n < y.n ? x : y;
         if (Object.values(earlier.remaining).every(value => !value)) earlier.active = false;
       }
+      return [...first, ...second].map(entry => entry.n).sort((x, y) => x - y);
     }
 
     function renumber(state, from, to) {
       if (from === undefined || from === to) return;
       for (const op of state.ops) if (op.seq === from) op.seq = to;
-      for (const entry of state.log ?? []) {
-        if ((entry.owner ?? entry.n) === from && entry.active && entry.remaining) entry.owner = to;
-      }
     }
 
     function countKey(op) {
@@ -1214,7 +1223,7 @@
     function blockFrom(source, factor, value) {
       return {
         kind: 'block', set: [...factor.set], turns: value / 2, free: source.kind !== 'pass' && !(source.kind === 'block' && !source.free),
-        zone: source.zone, t: source.t, end: source.end, seq: source.seq,
+        zone: source.zone, t: source.t, end: source.end, seq: source.seq, sources: [factor.sources],
       };
     }
 
@@ -1244,19 +1253,20 @@
         const target = state.ops[best.y];
         const source = state.ops[x];
         const total = best.match.value + factor.value;
+        if (sigs[x].some(other => other.half)) continue;
         let targetOps;
         if (sigs[best.y].length === 1) {
           const key = countKey(target);
           const unit = best.match.value / target[key];
           const count = total / unit;
           if (!Number.isInteger(count)) continue;
-          targetOps = count === 0 ? [] : [{ ...target, [key]: count, seq: source.seq }];
+          const sources = mergeContributions(state, factor, best.match);
+          targetOps = count === 0 ? [] : [{ ...target, [key]: count, seq: source.seq, sources: [sources] }];
         } else {
           if (sigs[best.y].some(other => other.half) || total % 2 !== 0) continue;
+          best.match.sources = mergeContributions(state, factor, best.match);
           targetOps = splitInto(target, sigs[best.y], factor.key, total).map(op => ({ ...op, seq: source.seq }));
         }
-        if (sigs[x].some(other => other.half)) continue;
-        cancelContributions(state, source.seq, target.seq, factor.key);
         const sourceOps = splitInto(source, sigs[x], factor.key, 0);
         const next = [];
         state.ops.forEach((op, i) => {
@@ -1306,9 +1316,9 @@
           if (best) {
             const kept = state.ops[best.y];
             const key = countKey(kept);
-            for (const factor of sigs[x]) cancelContributions(state, state.ops[x].seq, kept.seq, factor.key);
+            kept.sources = sigs[best.y].map((factor, i) => mergeContributions(state, factor, sigs[x][i]));
             kept[key] += best.count;
-            before.set(kept, sigs[best.y].map((factor, i) => ({ ...factor, value: factor.value + sigs[x][i].value })));
+            before.set(kept, sigs[best.y].map((factor, i) => ({ ...factor, sources: kept.sources[i], value: factor.value + sigs[x][i].value })));
             renumber(state, kept.seq, state.ops[x].seq);
             state.ops.splice(x, 1);
             if (kept[key] === 0) state.ops.splice(state.ops.indexOf(kept), 1);
@@ -1357,6 +1367,7 @@
     const actionKeys = ['kind', 'body', 'halfTurns', 'axis', 'turns', 'entry', 'exit', 'via', 'mode', 'lines', 'zone', 't', 'end'];
 
     function stamp(state, op) {
+      delete op.sources;
       op.seq = nextSeq(state);
       state.log ??= [];
       const action = Object.fromEntries(actionKeys.filter(key => op[key] !== undefined).map(key => [key, structuredClone(op[key])]));
@@ -1503,6 +1514,7 @@
     }
 
     function settle(state, op) {
+      state.historyVersion = 2;
       const placed = prepare(state)[state.ops.indexOf(op)];
       state.log.at(-1).remaining = Object.fromEntries(signature(placed).map(factor => [factor.key, factor.value]));
       tidy(state);
@@ -1869,7 +1881,7 @@
         return both((body, sign) => ({ kind: 'flip', body, axis: op.axis, turns: sign * op.turns, ...endPlacement(body) }));
       }
       if (op.kind === 'pass') {
-        const { seq, ...rest } = structuredClone(op);
+        const { seq, sources, ...rest } = structuredClone(op);
         return both((body, sign) => ({ ...rest, body, turns: sign * op.turns }));
       }
       const inside = new Set(placed.clusters[0].members);
@@ -1938,6 +1950,8 @@
       if (!op || !['lower', 'upper'].includes(op.zone) || !Number.isFinite(op.t) || op.t < 0 || op.t > 1) return false;
       if (op.seq !== undefined && !Number.isSafeInteger(op.seq)) return false;
       if (op.angle !== undefined || op.probe !== undefined || op.preview !== undefined) return false;
+      if (op.sources !== undefined && (!Array.isArray(op.sources) ||
+          !op.sources.every(ids => Array.isArray(ids) && ids.every(Number.isSafeInteger)))) return false;
       if (op.grow !== undefined && !Number.isFinite(op.grow)) return false;
       const count = op[countKey(op)];
       if (!Number.isSafeInteger(count) || !count) return false;
@@ -1970,7 +1984,6 @@
       if (saved.seq !== undefined && !Number.isSafeInteger(saved.seq)) return false;
       if (saved.log !== undefined && !(Array.isArray(saved.log) && saved.log.every(entry =>
         entry && Number.isSafeInteger(entry.n) && typeof entry.text === 'string' && typeof entry.active === 'boolean' &&
-        (entry.owner === undefined || Number.isSafeInteger(entry.owner)) &&
         (entry.action === undefined || validOperation(entry.action, true)) &&
         (entry.remaining === undefined || (entry.remaining && typeof entry.remaining === 'object' &&
           !Array.isArray(entry.remaining) && Object.values(entry.remaining).every(Number.isSafeInteger)))))) return false;
@@ -1995,6 +2008,33 @@
       return { version: 1, past: past.map(pack), future: future.map(pack), items };
     }
 
+    function restore(state) {
+      for (const op of state.ops) delete op.grow;
+      tidy(state);
+      if (state.historyVersion === 2 || !state.log.length || !state.log.every(entry => entry.action)) return;
+      const replay = initialState(state.connected);
+      for (const entry of state.log) {
+        const op = structuredClone(entry.action);
+        replay.seq = entry.n - 1;
+        if (op.kind === 'pass') {
+          stamp(replay, op);
+          replay.ops.splice(insertIndex(replay.ops, op), 0, op);
+          settle(replay, op);
+        } else endOp(replay, op);
+      }
+      const factors = prepare(replay).map(signature);
+      if (state.ops.length !== replay.ops.length ||
+          !prepare(state).every((op, i) => sameFactors(signature(op), factors[i]))) return;
+      state.ops.forEach((op, i) => {
+        if (replay.ops[i].sources) op.sources = replay.ops[i].sources;
+      });
+      state.log.forEach((entry, i) => {
+        entry.active = replay.log[i].active;
+        entry.remaining = replay.log[i].remaining;
+      });
+      state.historyVersion = 2;
+    }
+
     /** Restores the steps saved by packHistory, or returns empty lists when any of them is damaged. */
     function unpackHistory(saved) {
       try {
@@ -2003,7 +2043,7 @@
           const take = index => structuredClone(saved.items[index]);
           const state = { ...structuredClone(step.state), ops: step.state.ops.map(take), log: step.state.log.map(take) };
           if (typeof step.dirty !== 'boolean' || !validState(state)) throw new Error('Damaged history step');
-          tidy(state);
+          restore(state);
           return { state, dirty: step.dirty };
         };
         return { past: saved.past.map(unpack), future: saved.future.map(unpack) };
@@ -2016,12 +2056,12 @@
       config, canopyFrame, lineZones, stems, leaves, paths, groups: config.groups, zones: ZONES, forkT: T_FORK, rogalloPoint, wingPoint, wingChord,
       canopyPoint, initialState, motionBody, zoneOf, strand, lineRange, twistPreview,
       addTwist, addFlip, addPass, validatePass, passPreview, evaluate, sectionAt, windings, measure, describe, validState,
-      packHistory, unpackHistory,
+      packHistory, unpackHistory, restore,
       simplify, tidy, randomTangle, nextStep, applyStep, actionGuide, levels: LEVELS,
     };
   }
 
-  const api = { TAU, canopyPoint, rogalloPoint, wingPoint, wingChord, horizon150, davinciComma110, beamer3, blackoutPlus18, canopies, createModel };
+  const api = { TAU, seededRandom, canopyPoint, rogalloPoint, wingPoint, wingChord, horizon150, davinciComma110, beamer3, blackoutPlus18, canopies, createModel };
   global.UntanglerTopology = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

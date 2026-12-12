@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { createModel, horizon150, davinciComma110, beamer3, blackoutPlus18 } = require('./topology.js');
+const { createModel, seededRandom, horizon150, davinciComma110, beamer3, blackoutPlus18 } = require('./topology.js');
 
 const model = createModel(horizon150());
 function oracleFor(model) {
@@ -100,9 +100,8 @@ test('stretching the canopy front to back spreads the rows without changing how 
     assert.deepEqual(wide.nextStep(recorded), model.nextStep(recorded));
     assert.deepEqual(wide.evaluate(recorded).poses, model.evaluate(recorded).poses);
     const generated = item => {
-      let seed = 39;
       const state = item.initialState();
-      item.randomTangle(state, 6, () => (seed = seed * 16807 % 2147483647) / 2147483647, 3);
+      item.randomTangle(state, 6, seededRandom(39), 3);
       return state;
     };
     assert.deepEqual(generated(wide), generated(model));
@@ -729,6 +728,26 @@ test('merged random moves keep individual history contributions through partial 
   model.applyStep(state, model.nextStep(state).action);
   assert.equal(state.ops.length, 0);
   assert.deepEqual(state.log.map(e => e.active), [false, false, false, true, true]);
+});
+
+test('a split knot retains the sources of both blocks across reloads', () => {
+  for (const [build, seed] of [[horizon150, 21], [davinciComma110, 6], [blackoutPlus18, 28]]) {
+    const item = createModel(build());
+    const state = item.initialState();
+    item.randomTangle(state, 8, seededRandom(seed), 3);
+    const legacy = structuredClone(state);
+    delete legacy.historyVersion;
+    for (const op of legacy.ops) delete op.sources;
+    for (const entry of legacy.log) entry.remaining = {};
+    item.restore(legacy);
+    assert.deepEqual(legacy, state);
+    while (state.ops.length) {
+      const step = item.nextStep(state);
+      assert.ok(step);
+      item.applyStep(state, step.action);
+    }
+    assert.ok(state.log.filter(entry => entry.group).every(entry => !entry.active), build.name);
+  }
 });
 
 test('a body passed between chosen lines and the rest leaves the chosen lines outside the twist', () => {
