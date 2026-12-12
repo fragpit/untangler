@@ -1055,6 +1055,13 @@
       return result;
     }
 
+    const siblings = Object.fromEntries(['lower', 'upper'].map(zone => {
+      const list = strands[zone];
+      return [zone, list.map(a => list.map(b => zone === 'upper'
+        ? a.stemIndexes.some(i => b.stemIndexes.includes(i))
+        : a.leaves.some(id => b.leaves.includes(id))))];
+    }));
+
     /** Measures pair windings and the closest approach of lines directly from sampled geometry. */
     function measure(evaluation, zone) {
       const configs = evaluation.raw[zone];
@@ -1064,9 +1071,7 @@
       let closest = Infinity;
       for (let a = 0; a < list.length; a++) {
         for (let b = a + 1; b < list.length; b++) {
-          const sibling = zone === 'upper'
-            ? list[a].stemIndexes.some(i => list[b].stemIndexes.includes(i))
-            : list[a].leaves.some(id => list[b].leaves.includes(id));
+          const sibling = siblings[zone][a][b];
           let total = 0;
           let previous = null;
           for (let k = 0; k < configs.length; k++) {
@@ -1621,8 +1626,21 @@
     function drawable(state, op) {
       const trial = { ...state, ops: [...state.ops] };
       trial.ops.splice(insertIndex(trial.ops, op), 0, op);
-      const evaluation = evaluate(trial);
-      return Math.min(measure(evaluation, 'lower').closest, measure(evaluation, 'upper').closest) >= 1e-4;
+      const ops = prepare(trial);
+      for (const zone of ['lower', 'upper']) {
+        for (const t of sampleTimes(ops, zone)) {
+          const cfg = configAt(ops, zone, zone === 'upper' && t === T_FORK ? t + 1e-6 : t);
+          const atFork = zone === 'upper' ? t <= ZONES.upper[0] : t >= ZONES.lower[1];
+          for (let a = 0; a < cfg.length; a++) {
+            for (let b = a + 1; b < cfg.length; b++) {
+              const dx = cfg[b][0] - cfg[a][0];
+              if (Math.abs(dx) >= 1e-4 || (atFork && siblings[zone][a][b])) continue;
+              if (!(Math.hypot(dx, cfg[b][1] - cfg[a][1]) >= 1e-4)) return false;
+            }
+          }
+        }
+      }
+      return true;
     }
 
     function validateSplit(state, request) {
@@ -1642,12 +1660,10 @@
       if (!separatingLine(canonical(zone, REF[zone]), plus, minus)) {
         return 'These lines cannot be split from the rest by one straight pass yet. Choose lines at the edge of the bundle.';
       }
-      if (!drawable(state, op)) return 'This pass cannot be drawn safely in the current state yet.';
       return null;
     }
 
-    /** Checks a pass request and returns an English error message or null. */
-    function validatePass(state, request) {
+    function checkRequest(state, request) {
       if (request.mode === 'split') return validateSplit(state, request);
       const body = motionBody(state, request.object);
       const via = request.via?.some(Boolean) ? request.via : null;
@@ -1676,7 +1692,6 @@
         }, {});
         if (!plus.length || !minus.length) return 'This path leaves every line on one side. Choose gaps that the body really goes around.';
         if (!passBend(op, cfg, zone)) return 'The three gaps lie on one line. Use only an entry and an exit gap for a straight pass.';
-        if (!drawable(state, op)) return 'This pass cannot be drawn safely in the current state yet.';
         return null;
       }
       const { point, dir } = cutLine(op, cfg, zone);
@@ -1695,15 +1710,30 @@
       if (offLine.every(distance => distance < tolerance)) {
         return 'Entry and exit gaps lie on one line. Choose an exit gap on another side of the bundle.';
       }
-      if (!drawable(state, resolvePass(state, request))) return 'This pass cannot be drawn safely in the current state yet.';
       return null;
+    }
+
+    let lastPass;
+    function checkedPass(state, request) {
+      const key = JSON.stringify([state.connected, state.ops, request]);
+      if (lastPass?.key === key) return lastPass;
+      let error = checkRequest(state, request);
+      const op = error ? null : resolvePass(state, request);
+      if (op && !drawable(state, op)) error = 'This pass cannot be drawn safely in the current state yet.';
+      lastPass = { key, op, error };
+      return lastPass;
+    }
+
+    /** Checks a pass request and returns an English error message or null. */
+    function validatePass(state, request) {
+      return checkedPass(state, request).error;
     }
 
     /** Adds a pass of a body through an entry gap and out of an exit gap, then simplifies the list. */
     function addPass(state, request) {
-      const error = validatePass(state, request);
-      if (error) return { error };
-      const op = resolvePass(state, request);
+      const checked = checkedPass(state, request);
+      if (checked.error) return { error: checked.error };
+      const op = structuredClone(checked.op);
       stamp(state, op);
       state.ops.splice(insertIndex(state.ops, op), 0, op);
       return settle(state, op);
@@ -1711,7 +1741,8 @@
 
     /** Shows what a valid pass request would do, in the form actionGuide returns. */
     function passPreview(state, request) {
-      return actionGuide(state, resolvePass(state, request));
+      const checked = checkedPass(state, request);
+      return checked.error ? null : actionGuide(state, checked.op);
     }
 
     function describe(op) {

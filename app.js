@@ -293,7 +293,14 @@
     return item;
   }
 
+  let renderedLog;
+  let renderedLength;
+  let renderedFocus;
   function renderOpsList() {
+    if (renderedLog === state.log && renderedLength === state.log?.length && renderedFocus === focusedStep) return;
+    renderedLog = state.log;
+    renderedLength = state.log?.length;
+    renderedFocus = focusedStep;
     opsList.replaceChildren();
     const log = state.log ?? [];
     if (!log.length) {
@@ -351,7 +358,7 @@
     scene.setSelectedObject(focused ? (focused.action.body === 'rig' ? 'risers' : focused.action.body) : sceneObject());
     const request = passRequest();
     const complete = passMode === 'split' ? splitLines.length > 0 : slotOrder().every(slot => gaps[slot]);
-    const error = complete ? model.validatePass(state, request) : null;
+    const error = complete && !animating ? model.validatePass(state, request) : null;
     const plan = complete && !error && !animating ? model.passPreview(state, request) : null;
     passButton.disabled = animating || !complete || Boolean(error);
     const name = body() === 'rig' && !state.connected ? 'both risers' : bodyNames[body()];
