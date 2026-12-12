@@ -204,6 +204,15 @@ body.scene-expanded { overflow: hidden; }
 .riser-badge.left { color: var(--line-a); }
 .riser-badge.right { color: var(--line-b); }
 .line-tooltip { border: 1px solid var(--scene-border); transform: translate(10px, 10px); }
+#pass-target {
+  position: absolute; width: 13px; height: 13px; border-radius: 50%; pointer-events: none;
+  transform: translate(-50%, -50%); border: 2px solid var(--arrow);
+  box-shadow: 0 0 0 1px var(--scene-overlay); background: var(--scene-overlay);
+}
+#pass-target::after {
+  content: ""; position: absolute; inset: 2px; border-radius: 50%; background: var(--arrow);
+}
+.viewport:has(#pass-target:not([hidden])) canvas { cursor: none; }
 .viewport-error { position: absolute; margin: 0; inset: 44% 16px auto; text-align: center; color: var(--scene-ink); }
 .scene-footer {
   display: flex; justify-content: space-between; align-items: center; gap: 8px 17px; padding: 10px 13px;

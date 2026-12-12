@@ -611,6 +611,57 @@ test('entering through the front row and leaving between the rows splits the lin
   assertOracle(state, 'front to side');
 });
 
+test('aiming between lines picks both gaps and preserves the visible split', () => {
+  const state = model.initialState();
+  const height = model.sectionAt(state, 'lower', 0.25).world[0][1];
+  const front = [0, 0, -1];
+  const point = [0, height, 20];
+  const { request } = model.rigPassAt(state, point, front);
+  assert.deepEqual(request.entry, ['L-AB1', 'R-AB1']);
+  assert.deepEqual(request.exit, ['L-CD1', 'R-CD1']);
+  assert.ok(model.addPass(state, request).op);
+  const flip = model.initialState();
+  model.addFlip(flip, 'risers', 'x', -1);
+  assert.deepEqual(model.windings(state), model.windings(flip));
+  assertOracle(state, 'aim through the centre');
+  const back = model.rigPassAt(state, [0, height, -20], [0, 0, 1]);
+  assert.deepEqual(back.request.entry, [...request.exit].reverse());
+  model.addPass(state, back.request);
+  assert.equal(state.ops.length, 0);
+  assert.equal(model.rigPassAt(state, [20, height, 20], front), null);
+  assert.equal(model.rigPassAt(state, point, [0, -1, 0]), null);
+  assert.equal(model.rigPassAt(model.initialState(false), point, front), null);
+  const upper = model.sectionAt(state, 'upper', 0.72).world;
+  const tip = model.rigPassAt(state, [5.2, upper[0][1], 20], front);
+  assert.deepEqual(tip.request.entry, ['R-A3', 'R-A4']);
+  assert.deepEqual(tip.request.exit, ['R-B4', 'R-A4']);
+  assert.deepEqual(tip.request.lines, ['R-A4']);
+  const diagonal = model.rigPassAt(state, [12, height, 16], [-0.6, 0, -0.8]);
+  const lower = model.sectionAt(state, 'lower', 0.25).world;
+  const onRight = lower.flatMap(([x, , z], i) => x * 0.8 > z * 0.6 ? [model.stems[i].id] : []);
+  assert.deepEqual(diagonal.request.lines, onRight);
+  assert.ok(model.addPass(state, diagonal.request).op);
+  assertOracle(state, 'oblique pass');
+
+  for (const make of [horizon150, davinciComma110, beamer3, blackoutPlus18]) {
+    const item = createModel({ ...make(), chordScale: 1.8 });
+    const moved = item.initialState();
+    moved.offsets.rig = [-2, 1, 1];
+    moved.offsets.canopy = [1, 2, 3];
+    const { world } = item.sectionAt(moved, 'upper', 0.72);
+    const origin = [0.41, world[0][1] + 2, 22.44];
+    const plan = item.rigPassAt(moved, origin, [0, -0.1, -1]);
+    assert.ok(plan, item.config.id);
+    const selected = item.leaves.filter((leaf, i) => world[i][0] > origin[0]);
+    assert.deepEqual(plan.request.lines, selected.map(leaf => item.config.cascades === false ? leaf.stem : leaf.id));
+    const result = item.addPass(moved, plan.request);
+    assert.ok(result.op, result.error);
+    assert.equal(result.op.zone, item.config.cascades === false ? 'lower' : 'upper');
+    assert.ok(item.validState(moved));
+    assert.deepEqual(item.actionGuide(moved, moved.log[0].action).first, plan.request.entry);
+  }
+});
+
 test('a pass reversed through the same gaps cancels the first one', () => {
   const state = model.initialState(true);
   model.addPass(state, { object: 'canopy', entry: ['L-A1', 'L-A2'], exit: ['L-D2', 'L-D3'], t: 0.7 });

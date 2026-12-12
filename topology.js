@@ -1553,10 +1553,98 @@
       return { min: ZONES[zone][0] + SLAB_WIDTH / 2, max: ZONES[zone][1] - SLAB_WIDTH / 2 };
     }
 
+    function projectedGaps(left, right) {
+      const pairs = [];
+      let start = Infinity;
+      let end = -Infinity;
+      for (const a of left) {
+        for (const b of right) {
+          const depth = lerp(a.depth, b.depth, a.side / (a.side - b.side));
+          start = Math.min(start, depth);
+          end = Math.max(end, depth);
+          pairs.push({ a, b, depth });
+        }
+      }
+      const distance = (p, depth) => p.side ** 2 + (p.depth - depth) ** 2;
+      const cost = (pair, depth) => distance(pair.a, depth) + distance(pair.b, depth);
+      const nearest = (depth, list) => list.reduce((best, pair) =>
+        cost(pair, depth) < cost(best, depth) ? pair : best);
+      let first = nearest(start, pairs);
+      let last = nearest(end, pairs);
+      if (first === last) {
+        const shared = first;
+        let penalty = Infinity;
+        for (const pair of pairs) {
+          if (pair.depth === shared.depth) continue;
+          const earlier = pair.depth < shared.depth;
+          const depth = earlier ? start : end;
+          const extra = cost(pair, depth) - cost(shared, depth);
+          if (extra >= penalty) continue;
+          penalty = extra;
+          first = earlier ? pair : shared;
+          last = earlier ? shared : pair;
+        }
+      }
+      if (first.depth > last.depth) [first, last] = [last, first];
+      return { entry: [first.a.id, first.b.id], exit: [last.a.id, last.b.id] };
+    }
+
+    /** Finds the two gaps and the line division for a rig pass away from the viewer. */
+    function rigPassAt(state, origin, direction) {
+      const [dx, dy, dz] = direction;
+      const horizontal = Math.hypot(dx, dz);
+      if (!state.connected || horizontal < 0.35) return null;
+      const dir = [dx / horizontal, dz / horizontal];
+      const projected = ([x, y, z]) => y - (x * dir[0] + z * dir[1]) * dy / horizontal;
+      const bottom = projected(shear(state, 0));
+      const span = projected(shear(state, 1)) - bottom;
+      if (Math.abs(span) < 1e-6) return null;
+      const target = (projected(origin) - bottom) / span;
+      if (target < ZONES.lower[0] || target > ZONES.upper[1]) return null;
+      const zone = target < T_FORK ? 'lower' : 'upper';
+      const continuous = zone === 'upper' && config.cascades === false;
+      const ops = prepare(state);
+      const { min, max } = lineRange(zone);
+      const candidates = [clamp(target, min, max), ...ops.flatMap(op => op.slab)];
+      const clear = candidates.filter(t => t >= min && t <= max &&
+        !ops.some(op => t > op.slab[0] && t < op.slab[1]));
+      if (!clear.length) return null;
+      const t = clear.sort((a, b) => Math.abs(a - target) - Math.abs(b - target))[0];
+      const [x, y, z] = shear(state, t);
+      const offset = cross(dir, [origin[0] - x, origin[2] - z]);
+      const cfg = configAt(ops, zone, t);
+      const points = cfg.map((point, i) => {
+        const line = strands[zone][i];
+        return {
+          id: continuous ? line.stem : line.id,
+          side: cross(dir, point) - offset,
+          depth: dir[0] * point[0] + dir[1] * point[1],
+        };
+      });
+      const left = points.filter(p => p.side < 0);
+      const right = points.filter(p => p.side > 0);
+      if (!left.length || !right.length || points.some(p => Math.abs(p.side) < 1e-6)) return null;
+
+      const { entry, exit } = projectedGaps(left, right);
+      const request = {
+        object: 'risers', mode: 'split', t: continuous ? lineRange('lower').max : t,
+        lines: right.map(p => p.id), entry, exit,
+      };
+      if (validatePass(state, request)) return null;
+      const arrow = arrowAcross(cfg, [-offset * dir[1], offset * dir[0]], dir, false)
+        .map(([px, pz]) => [px + x, y, pz + z]);
+      return { request, arrow };
+    }
+
     function passOp(state, request) {
       const body = motionBody(state, request.object);
       if (request.mode === 'split') {
-        return { kind: 'pass', mode: 'split', body, lines: [...request.lines], zone: zoneOf(request.lines[0]), t: request.t, turns: request.reverse ? -1 : 1 };
+        const op = { kind: 'pass', mode: 'split', body, lines: [...request.lines], zone: zoneOf(request.lines[0]), t: request.t, turns: request.reverse ? -1 : 1 };
+        if (request.entry && request.exit) {
+          op.entry = [...request.entry];
+          op.exit = [...request.exit];
+        }
+        return op;
       }
       const zone = zoneOf(request.entry[0]);
       const via = request.via?.every(Boolean) ? [...request.via] : null;
@@ -1667,6 +1755,7 @@
       const range = lineRange(zone);
       if (!(request.t >= range.min && request.t <= range.max)) return 'Choose a height inside the line zone.';
       const op = passOp(state, request);
+      if (op.entry && !validOperation(op)) return 'Choose two different gaps in the same line zone.';
       const { plus, minus } = splitMembers(op);
       if (!minus.length) return 'Leave at least one line on the other side.';
       if (!separatingLine(canonical(zone, REF[zone]), plus, minus)) {
@@ -2054,7 +2143,7 @@
 
     return {
       config, canopyFrame, lineZones, stems, leaves, paths, groups: config.groups, zones: ZONES, forkT: T_FORK, rogalloPoint, wingPoint, wingChord,
-      canopyPoint, initialState, motionBody, zoneOf, strand, lineRange, twistPreview,
+      canopyPoint, initialState, motionBody, zoneOf, strand, lineRange, rigPassAt, twistPreview,
       addTwist, addFlip, addPass, validatePass, passPreview, evaluate, sectionAt, windings, measure, describe, validState,
       packHistory, unpackHistory, restore,
       simplify, tidy, randomTangle, nextStep, applyStep, actionGuide, levels: LEVELS,

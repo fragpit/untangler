@@ -67,8 +67,10 @@
   const stepsValue = byId('steps-value');
   const opsList = byId('ops-list');
   const tip = byId('line-tip');
+  const passTarget = byId('pass-target');
+  const sceneHint = byId('scene-hint');
   const hint = {
-    direct: 'Drag an object sideways to twist, up or down to flip · Shift-drag to roll · Click a line to mark it · Drag empty space to orbit · Right-drag to pan',
+    direct: 'Drag sideways to twist, up or down to flip · Shift-drag to roll · Click a line to mark it · Drag empty space to orbit · Right-drag to pan',
     move: 'Drag the canopy or the rig to move it · Shift to move in depth',
     lines: 'Click lines for the entry gap, then the exit gap · Drag to orbit',
     split: 'Click the lines that stay on one side of the pass · Drag to orbit',
@@ -163,6 +165,7 @@
   let nextPick = 0;
   let animating = false;
   let gesture = null;
+  let aim = null;
   let preview = null;
   let finishedMessage = sharedMessage;
 
@@ -333,6 +336,8 @@
   }
 
   function updateControls() {
+    if (aim) clearAim();
+    if (mode === 'direct') sceneHint.textContent = directHint();
     for (const control of [...selects, location, swapButton, clearButton, connected, ...opButtons, splitSelect, reverseBox, viaToggle, ...passModeButtons]) control.disabled = animating;
     for (const button of modeButtons) button.disabled = animating && button.dataset.modeButton !== 'direct';
     connected.checked = state.connected;
@@ -591,18 +596,22 @@
   }
 
   function chooseMode(next) {
+    hideAim();
     if (next === 'lines') setInspectedLines([]);
     mode = next;
     viewport.dataset.mode = mode;
     modeButtons.forEach(button => button.setAttribute('aria-pressed', button.dataset.modeButton === mode));
-    byId('scene-hint').textContent = mode === 'lines' && passMode === 'split' ? hint.split : hint[mode];
+    const hintKey = mode === 'lines' && passMode === 'split' ? 'split' : mode;
+    sceneHint.textContent = mode === 'direct' ? directHint() : hint[hintKey];
     tip.hidden = true;
     scene.setHover(null);
     scene.showAttachments(mode === 'lines');
   }
 
   function chooseView(view) {
+    hideAim();
     scene.setView(view);
+    if (mode === 'direct') sceneHint.textContent = directHint();
     for (const button of viewButtons) button.setAttribute('aria-pressed', button.dataset.view === view);
   }
 
@@ -650,7 +659,7 @@
     byId('gap-fields').hidden = passMode !== 'gaps';
     byId('split-fields').hidden = passMode !== 'split';
     swapButton.hidden = passMode !== 'gaps';
-    if (mode === 'lines') byId('scene-hint').textContent = passMode === 'split' ? hint.split : hint.lines;
+    if (mode === 'lines') sceneHint.textContent = passMode === 'split' ? hint.split : hint.lines;
     finishedMessage = '';
     syncGaps();
     updateControls();
@@ -985,7 +994,10 @@
 
   passButton.addEventListener('click', () => {
     if (animating) return;
-    const request = passRequest();
+    commitPass(passRequest());
+  });
+
+  function commitPass(request) {
     const error = model.validatePass(state, request);
     if (error) {
       finishedMessage = error;
@@ -994,11 +1006,11 @@
     }
     recordEdit();
     const result = model.addPass(state, request);
-    const done = request.mode === 'split'
+    const done = !request.entry
       ? 'Passed the ' + bodyNames[body()] + ' between ' + request.lines.join(', ') + ' and the rest' + (request.reverse ? ' in reverse.' : '.')
       : 'Passed the ' + bodyNames[body()] + ' through ' + request.entry.join('|') + ' and out through ' + request.exit.join('|') + '.';
     grow(result.op, outcome(result, done));
-  });
+  }
 
   function tiltObjects() {
     const current = body();
@@ -1014,6 +1026,57 @@
   }
 
   const canvas = scene.canvas;
+
+  function canAim() {
+    return mode === 'direct' && state.connected && object === 'risers' && !animating && !guideOn && focusedStep === null;
+  }
+
+  function directHint() {
+    if (!canAim()) return state.connected ? 'Select Rig, then click a gap · ' + hint.direct : hint.direct;
+    const { toward } = scene.screenAxes();
+    if (Math.hypot(toward.x, toward.z) < 0.35) return 'Orbit to a side view to pass the rig through the lines.';
+    return 'Drag empty space to orbit · Click a gap to pass the rig away from you · Click a line to mark it';
+  }
+
+  function clearAim() {
+    aim = null;
+    passTarget.hidden = true;
+    syncGaps();
+  }
+
+  function hideAim() {
+    if (aim) updateControls();
+  }
+
+  function aimAt(event) {
+    const { origin, direction } = scene.passRay(event);
+    return model.rigPassAt(state, origin, direction);
+  }
+
+  function previewAim(event) {
+    if (scene.pickBody(event) || pickedLine(event)) return hideAim();
+    const plan = aimAt(event);
+    if (!plan) return hideAim();
+    aim = { request: plan.request, x: event.clientX, y: event.clientY };
+    const { entry, exit } = plan.request;
+    passTarget.hidden = false;
+    passTarget.style.left = event.offsetX + 'px';
+    passTarget.style.top = event.offsetY + 'px';
+    sceneHint.textContent = 'Click to pass the rig · Entry ' + entry.join(' | ') + ' → Exit ' + exit.join(' | ');
+    scene.setFaded([]);
+    scene.setSelection({ entry, exit });
+    scene.setCut(plan.arrow);
+  }
+
+  function clickScene(event) {
+    if (gesture.aimed && canAim()) return commitPass(gesture.aimed);
+    const id = pickedLine(event);
+    if (id) return inspectLine(id);
+    if (!canAim()) return;
+    const plan = aimAt(event);
+    if (plan) commitPass(plan.request);
+  }
+
   function pickedLine(event) {
     const id = scene.pickLine(event);
     return id && straightLines && model.zoneOf(id) === 'upper' ? model.strand(id).stem : id;
@@ -1021,11 +1084,14 @@
   canvas.addEventListener('contextmenu', event => event.preventDefault());
   canvas.addEventListener('wheel', event => {
     event.preventDefault();
+    hideAim();
     scene.changeZoom(Math.exp(-event.deltaY * 0.0013));
   }, { passive: false });
 
   canvas.addEventListener('pointerdown', event => {
     if (gesture || (event.button !== 0 && event.button !== 2)) return;
+    const aimed = aim?.x === event.clientX && aim.y === event.clientY ? aim.request : null;
+    hideAim();
     const primary = event.button === 0;
     const selecting = primary && mode === 'lines' && !animating;
     const picked = primary && !selecting && !animating ? scene.pickBody(event) : null;
@@ -1036,12 +1102,13 @@
     else if (picked) action = mode === 'move' ? 'move' : 'rotate';
     gesture = {
       id: event.pointerId, x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY,
-      distance: 0, action, selecting: selecting && !pan, edited: false, kind: null, angle: 0,
+      distance: 0, action, aimed, selecting: selecting && !pan, edited: false, kind: null, angle: 0,
     };
     canvas.setPointerCapture(event.pointerId);
   });
 
   canvas.addEventListener('pointermove', event => {
+    if (!gesture && canAim()) return previewAim(event);
     if (mode === 'lines' && !gesture) {
       const id = pickedLine(event);
       tip.hidden = !id;
@@ -1066,6 +1133,7 @@
     if (gesture.action === 'orbit' || animating) {
       viewButtons.forEach(button => button.setAttribute('aria-pressed', 'false'));
       scene.orbit(dx, dy);
+      if (canAim()) sceneHint.textContent = directHint();
       return;
     }
     if (gesture.action === 'move') {
@@ -1121,6 +1189,7 @@
   });
 
   canvas.addEventListener('pointerleave', () => {
+    hideAim();
     tip.hidden = true;
     scene.setHover(null);
   });
@@ -1128,8 +1197,7 @@
   canvas.addEventListener('pointerup', event => {
     if (!gesture || event.pointerId !== gesture.id) return;
     if (mode === 'direct' && gesture.action === 'orbit' && gesture.distance < 3 && !animating) {
-      const id = pickedLine(event);
-      if (id) inspectLine(id);
+      clickScene(event);
     }
     if (gesture.selecting && gesture.distance < 3 && !animating) {
       const id = pickedLine(event);

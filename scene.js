@@ -1036,9 +1036,18 @@ function createUntanglerScene(host, model) {
   }
 
   function pick(event, options) {
+    return pickAt(pointerPosition(event), options);
+  }
+
+  function pointerPosition(event) {
     const rect = host.getBoundingClientRect();
-    return pickAt(new Vector2((event.clientX - rect.left) / rect.width * 2 - 1,
-      1 - (event.clientY - rect.top) / rect.height * 2), options);
+    return new Vector2((event.clientX - rect.left) / rect.width * 2 - 1,
+      1 - (event.clientY - rect.top) / rect.height * 2);
+  }
+
+  function passRay(event) {
+    ray.setFromCamera(pointerPosition(event), camera);
+    return { origin: ray.ray.origin.toArray(), direction: ray.ray.direction.toArray() };
   }
 
   function pickAt(point, options) {
@@ -1092,6 +1101,6 @@ function createUntanglerScene(host, model) {
   updateTheme();
   return {
     canvas: renderer.domElement, update, setSelectedObject, setSelection, setFaded, setInspected, setCanopyScale, setCut, setArc, setKnot, setHover, setTilt, showAttachments,
-    setView, setFramingAspect, orbit, screenOffset, screenAxes, pan, changeZoom, pickBody, pickLine, updateTheme,
+    setView, setFramingAspect, orbit, screenOffset, screenAxes, pan, changeZoom, pickBody, pickLine, passRay, updateTheme,
   };
 }
