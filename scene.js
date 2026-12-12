@@ -460,7 +460,9 @@ function createUntanglerScene(host, model) {
     .filter(leaf => leaf.stemIds.length === 1 && stemBranches.get(leaf.stem).length === 1)
     .map(leaf => [leaf.id, leaf.stem]));
   const wholeLine = id => [id, ...(stemBranches.get(id) ?? []), ...(soleStem.has(id) ? [soleStem.get(id)] : [])];
-  const fanPaths = new Map();
+  const buffers = createLineBuffers(THREE);
+  const paths = new Map();
+  let revision = 0;
   const threads = new Map();
   function makeThread(id, colorToken) {
     const thread = new Line(new BufferGeometry(), new LineBasicMaterial({ transparent: true, opacity: 0.91 }));
@@ -496,13 +498,11 @@ function createUntanglerScene(host, model) {
   const opBadges = [];
   let marks = [];
   const clickableLines = [...threads.values()];
-  const curves = new Map();
   const highlights = new Map();
   let knot = null;
   let glide = null;
   let ownAngle = null;
-  const knotGroup = new Group();
-  scene.add(knotGroup);
+  const knotHighlights = new Map();
   let selectionColors = [];
   let inspectColor = '#ffffff';
   let inspected = [];
@@ -533,38 +533,33 @@ function createUntanglerScene(host, model) {
     render();
   }
 
-  function mergeGeometries(list) {
-    const merged = new BufferGeometry();
-    const index = [];
-    let offset = 0;
-    for (const name of ['position', 'normal', 'uv']) {
-      const arrays = list.map(geometry => geometry.getAttribute(name).array);
-      const data = new Float32Array(arrays.reduce((sum, array) => sum + array.length, 0));
-      let at = 0;
-      for (const array of arrays) {
-        data.set(array, at);
-        at += array.length;
+  function paintTubes(meshes, colors, radius, range) {
+    for (const [id, mesh] of meshes) {
+      if (colors.has(id)) continue;
+      scene.remove(mesh);
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+      meshes.delete(id);
+    }
+    for (const [id, color] of colors) {
+      const path = paths.get(id);
+      if (!path) continue;
+      let mesh = meshes.get(id);
+      if (!mesh) {
+        mesh = new Mesh(new BufferGeometry(), new MeshBasicMaterial());
+        mesh.renderOrder = drawOrder.lines;
+        meshes.set(id, mesh);
+        scene.add(mesh);
       }
-      merged.setAttribute(name, new THREE.Float32BufferAttribute(data, list[0].getAttribute(name).itemSize));
+      mesh.material.color.set(color);
+      if (!range && mesh.userData.revision === revision) continue;
+      mesh.userData.revision = revision;
+      const points = range
+        ? path.points.filter(p => p.y >= range[0] && p.y <= range[1])
+        : path.fan.length ? path.points.concat(path.fan) : path.points;
+      mesh.visible = points.length >= 2;
+      if (mesh.visible) buffers.tube(mesh, points, radius);
     }
-    for (const geometry of list) {
-      for (const i of geometry.index.array) index.push(i + offset);
-      offset += geometry.getAttribute('position').count;
-      geometry.dispose();
-    }
-    merged.setIndex(index);
-    return merged;
-  }
-
-  function highlightGeometry(id, curve) {
-    const parts = [new TubeGeometry(curve, curve.points.length, 0.023, 6, false)];
-    const fan = fanPaths.get(id);
-    if (fan) {
-      const path = new THREE.CurvePath();
-      for (let i = 1; i < fan.length; i++) path.add(new THREE.LineCurve3(fan[i - 1], fan[i]));
-      parts.push(new TubeGeometry(path, 4 * (fan.length - 1), 0.023, 6, false));
-    }
-    return parts.length > 1 ? mergeGeometries(parts) : parts[0];
   }
 
   function updateHighlights() {
@@ -573,56 +568,27 @@ function createUntanglerScene(host, model) {
       for (const part of wholeLine(id)) colors.set(part, color);
     };
     inspected.forEach(id => paint(id, inspectColor));
-    selection.entry.forEach(id => id && paint(id, selectionColors[0]));
-    selection.exit.forEach(id => id && paint(id, selectionColors[1]));
+    if (!knot) {
+      selection.entry.forEach(id => id && paint(id, selectionColors[0]));
+      selection.exit.forEach(id => id && paint(id, selectionColors[1]));
+    }
     if (hovering && !colors.has(hovering)) paint(hovering, threads.get(hovering).material.color);
     for (const [id, line] of threads) line.material.opacity = colors.has(id) ? 1 : knot || faded.has(id) ? 0.2 : 0.91;
-    for (const [id, mesh] of highlights) {
-      if (colors.has(id)) continue;
-      scene.remove(mesh);
-      mesh.geometry.dispose();
-      mesh.material.dispose();
-      highlights.delete(id);
-    }
-    for (const [id, color] of colors) {
-      const curve = curves.get(id);
-      if (!curve) continue;
-      const mesh = highlights.get(id);
-      if (mesh) {
-        mesh.material.color.set(color);
-        if (mesh.userData.curve === curve) continue;
-        mesh.geometry.dispose();
-        mesh.geometry = highlightGeometry(id, curve);
-        mesh.userData.curve = curve;
-      } else {
-        const highlight = new Mesh(highlightGeometry(id, curve), new MeshBasicMaterial({ color }));
-        highlight.userData.curve = curve;
-        highlight.renderOrder = drawOrder.lines;
-        scene.add(highlight);
-        highlights.set(id, highlight);
-      }
-    }
+    paintTubes(highlights, colors, 0.023);
   }
 
   function drawKnot() {
-    for (const mesh of [...knotGroup.children]) {
-      mesh.geometry.dispose();
-      mesh.material.dispose();
-      knotGroup.remove(mesh);
-    }
-    if (!knot) return;
-    const [low, high] = marks[knot.index]?.range ?? knot.range;
-    const margin = (high - low) * 0.3;
-    for (const [index, ids] of [knot.first, knot.second].entries()) {
-      for (const id of ids) {
-        const points = (curves.get(id)?.points ?? []).filter(point => point.y >= low - margin && point.y <= high + margin);
-        if (points.length < 2) continue;
-        const curve = new CatmullRomCurve3(points);
-        const tube = new Mesh(new TubeGeometry(curve, points.length * 2, 0.026, 6, false), new MeshBasicMaterial({ color: selectionColors[index] }));
-        tube.renderOrder = drawOrder.lines;
-        knotGroup.add(tube);
+    const colors = new Map();
+    let range;
+    if (knot) {
+      const [low, high] = marks[knot.index]?.range ?? knot.range;
+      const margin = (high - low) * 0.3;
+      range = [low - margin, high + margin];
+      for (const [index, ids] of [knot.first, knot.second].entries()) {
+        for (const id of ids) colors.set(id, selectionColors[index]);
       }
     }
+    paintTubes(knotHighlights, colors, 0.026, range);
   }
 
   function setKnot(next) {
@@ -706,14 +672,15 @@ function createUntanglerScene(host, model) {
       opBadges.push(badge);
     }
     placeBodies();
+    revision++;
     for (const zone of ['lower', 'upper']) {
       for (const [id, path] of evaluation[zone]) {
-        const points = path.map(toVector);
+        const points = paths.get(id)?.points ?? [];
+        points.length = path.length;
+        for (let i = 0; i < path.length; i++) (points[i] ??= new Vector3()).fromArray(path[i]);
         const fan = fanWalk(points.at(-1), (evaluation.fans?.get(id) ?? []).map(segment => segment.map(toVector)));
-        if (fan.length) fanPaths.set(id, [points.at(-1), ...fan]);
-        threads.get(id).geometry.dispose();
-        threads.get(id).geometry = new BufferGeometry().setFromPoints([...points, ...fan]);
-        curves.set(id, new CatmullRomCurve3(points));
+        paths.set(id, { points, fan });
+        buffers.line(threads.get(id), points, fan);
         if (zone === 'upper') markers.get(id).position.copy(points.at(-1));
       }
     }
@@ -923,7 +890,7 @@ function createUntanglerScene(host, model) {
     }
     const bounds = frameSize / zoom;
     const parts = connected ? [harness] : [bodies.left, bodies.right];
-    const seen = [...parts.map(part => part.position), ...[...curves.values()].flatMap(curve => curve.points)]
+    const seen = [...parts.map(part => part.position), ...[...paths.values()].flatMap(path => path.points)]
       .map(point => {
         const depth = depthOf(point);
         return { depth, aside: Math.sqrt(Math.max(point.distanceToSquared(target) - depth * depth, 0)) };
