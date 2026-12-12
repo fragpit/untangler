@@ -705,6 +705,32 @@ test('the history keeps every move and crosses out the ones later moves undid', 
   assert.ok(model.validState(JSON.parse(JSON.stringify(state))));
 });
 
+test('history follows actual cancellations across independent and obstructed moves', () => {
+  const state = model.initialState();
+  model.addFlip(state, 'risers', 'x', 1);
+  model.addFlip(state, 'risers', 'z', 1);
+  model.addFlip(state, 'risers', 'x', -1);
+  assert.equal(state.ops.length, 3);
+  assert.deepEqual(state.log.map(e => e.active), [true, true, true]);
+  model.addFlip(state, 'risers', 'x', 1);
+  model.addFlip(state, 'risers', 'z', -1);
+  assert.deepEqual(state.log.map(e => e.active), [true, false, false, true, true]);
+  model.addFlip(state, 'risers', 'x', -1);
+  assert.equal(state.ops.length, 0);
+  assert.deepEqual(state.log.map(e => e.active), [false, false, false, true, true, true]);
+});
+
+test('merged random moves keep individual history contributions through partial undo', () => {
+  const state = model.initialState();
+  model.randomTangle(state, 3, () => 0.1, 1);
+  assert.equal(state.ops.length, 1);
+  model.addTwist(state, 'canopy', 2);
+  assert.deepEqual(state.log.map(e => e.active), [true, true, false, true]);
+  model.applyStep(state, model.nextStep(state).action);
+  assert.equal(state.ops.length, 0);
+  assert.deepEqual(state.log.map(e => e.active), [false, false, false, true, true]);
+});
+
 test('a body passed between chosen lines and the rest leaves the chosen lines outside the twist', () => {
   const state = model.initialState(true);
   const result = model.addPass(state, { object: 'risers', mode: 'split', lines: ['L-LBR'], t: 0.25 });

@@ -1152,9 +1152,34 @@
       return a.length === b.length && a.every((factor, i) => factor.key === b[i].key);
     }
 
+    function cancelContributions(state, a, b, key) {
+      if (!state.log?.length || a === b) return;
+      const entries = state.log.filter(entry => entry.active && entry.remaining?.[key]);
+      const owned = seq => entries.filter(entry => (entry.owner ?? entry.n) === seq);
+      const first = owned(a);
+      const second = owned(b);
+      while (first.length && second.length) {
+        const x = first.at(-1);
+        const y = second.at(-1);
+        const left = x.remaining[key];
+        const right = y.remaining[key];
+        if (Math.sign(left) === Math.sign(right)) break;
+        const amount = Math.min(Math.abs(left), Math.abs(right));
+        x.remaining[key] -= Math.sign(left) * amount;
+        y.remaining[key] -= Math.sign(right) * amount;
+        if (!x.remaining[key]) first.pop();
+        if (!y.remaining[key]) second.pop();
+        const earlier = x.n < y.n ? x : y;
+        if (Object.values(earlier.remaining).every(value => !value)) earlier.active = false;
+      }
+    }
+
     function renumber(state, from, to) {
       if (from === undefined || from === to) return;
       for (const op of state.ops) if (op.seq === from) op.seq = to;
+      for (const entry of state.log ?? []) {
+        if ((entry.owner ?? entry.n) === from && entry.active && entry.remaining) entry.owner = to;
+      }
     }
 
     function countKey(op) {
@@ -1214,6 +1239,7 @@
           targetOps = splitInto(target, sigs[best.y], factor.key, total).map(op => ({ ...op, seq: source.seq }));
         }
         if (sigs[x].some(other => other.half)) continue;
+        cancelContributions(state, source.seq, target.seq, factor.key);
         const sourceOps = splitInto(source, sigs[x], factor.key, 0);
         const next = [];
         state.ops.forEach((op, i) => {
@@ -1263,6 +1289,7 @@
           if (best) {
             const kept = state.ops[best.y];
             const key = countKey(kept);
+            for (const factor of sigs[x]) cancelContributions(state, state.ops[x].seq, kept.seq, factor.key);
             kept[key] += best.count;
             before.set(kept, sigs[best.y].map((factor, i) => ({ ...factor, value: factor.value + sigs[x][i].value })));
             renumber(state, kept.seq, state.ops[x].seq);
@@ -1449,46 +1476,18 @@
       return settle(state, op);
     }
 
-    function factorTotals(state, skip) {
+    function factorTotals(state) {
       const ops = prepare(state);
       const totals = new Map();
-      ops.forEach((item, i) => {
-        if (state.ops[i] === skip) return;
+      ops.forEach(item => {
         for (const factor of signature(item)) totals.set(factor.key, (totals.get(factor.key) ?? 0) + factor.value);
       });
       return totals;
     }
 
-    /**
-     * Records how much of earlier actions the new action undid: their unmatched turns shrink,
-     * newest first, and an action whose turns are all undone is crossed out in the history.
-     */
-    function recordUndo(state, op) {
-      const ops = prepare(state);
-      const index = state.ops.indexOf(op);
-      const own = index >= 0 ? signature(ops[index]) : [];
-      const entry = state.log.find(item => item.n === op.seq);
-      if (entry) entry.remaining = Object.fromEntries(own.map(factor => [factor.key, factor.value]));
-      const before = factorTotals(state, op);
-      for (const factor of own) {
-        const previous = before.get(factor.key) ?? 0;
-        if (!previous || Math.sign(previous) === Math.sign(factor.value)) continue;
-        let amount = Math.min(Math.abs(previous), Math.abs(factor.value));
-        for (let i = state.log.length - 1; i >= 0 && amount > 0; i--) {
-          const earlier = state.log[i];
-          if (earlier.n === op.seq || !earlier.active || !earlier.remaining) continue;
-          const left = earlier.remaining[factor.key];
-          if (!left || Math.sign(left) !== Math.sign(previous)) continue;
-          const take = Math.min(amount, Math.abs(left));
-          earlier.remaining[factor.key] = left - Math.sign(left) * take;
-          amount -= take;
-          if (Object.values(earlier.remaining).every(value => value === 0)) earlier.active = false;
-        }
-      }
-    }
-
     function settle(state, op) {
-      recordUndo(state, op);
+      const placed = prepare(state)[state.ops.indexOf(op)];
+      state.log.at(-1).remaining = Object.fromEntries(signature(placed).map(factor => [factor.key, factor.value]));
       tidy(state);
       return state.ops.includes(op) ? { op } : { op: null, simplified: true };
     }
@@ -1784,7 +1783,7 @@
      */
     function complexity(state) {
       let total = 0;
-      for (const value of factorTotals(state, null).values()) total += Math.abs(value);
+      for (const value of factorTotals(state).values()) total += Math.abs(value);
       return total;
     }
 
@@ -1801,21 +1800,14 @@
         if (move.kind === 'twist') addTwist(state, move.object, move.halfTurns);
         else if (move.kind === 'flip') addFlip(state, move.object, move.axis, move.turns);
         else addPass(state, { ...move.request, literal: true });
-        if (complexity(state) > tangled) {
+        if (complexity(state) > tangled && state.log.every(entry => entry.active)) {
           made++;
           continue;
         }
         Object.assign(state, before);
       }
-      const ops = prepare(state);
-      const group = 'random';
       state.randomLevel = level;
-      for (const entry of state.log) {
-        const own = ops.filter((op, i) => state.ops[i].seq === entry.n).flatMap(signature);
-        entry.active = true;
-        entry.group = group;
-        entry.remaining = Object.fromEntries(own.map(factor => [factor.key, factor.value]));
-      }
+      for (const entry of state.log) entry.group = 'random';
       return made;
     }
 
