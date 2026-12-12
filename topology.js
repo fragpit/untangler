@@ -1371,9 +1371,23 @@
       const ops = prepare(trial);
       const placed = ops.find(item => item.probe);
       const zone = placed.zone;
-      const cfg = displaySection(inputConfig(ops, zone, placed.center), placed.center);
-      for (const item of ops) if (item.persist === 'above' && item.slab[0] < placed.center) applyTwist(item, cfg, zone, 1);
-      const s = shear(state, placed.center);
+      const current = prepare(state);
+      const clear = sampleTimes(current, zone).filter(t =>
+        t >= ZONES[zone][0] && t <= ZONES[zone][1] &&
+        !current.some(item => t > item.slab[0] && t < item.slab[1]));
+      clear.sort((a, b) => Math.abs(a - placed.center) - Math.abs(b - placed.center));
+      const height = clear.find(t => {
+        if (op.kind === 'twist') return true;
+        const section = configAt(current, zone, t);
+        const [plus, minus] = placed.clusters.map(cluster => cluster.members);
+        if (op.via) {
+          const bend = passBend(placed, section, zone);
+          return bend && placed.clusters.every(c => c.members.every(i => bendSide(bend, section[i]) === c.sign));
+        }
+        return !plus.length || !minus.length || separatingLine(section, plus, minus);
+      }) ?? clear[0] ?? placed.center;
+      const cfg = configAt(current, zone, height);
+      const s = shear(state, height);
       const world = p => [p[0] + s[0], s[1], p[1] + s[2]];
       const ids = list => list.map(i => strands[zone][i].id);
       const bodyList = members(op.body, zone);

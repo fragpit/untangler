@@ -778,7 +778,7 @@ test('the arrow of a pass leaves the same lines on each side as the pass itself'
         const request = { object: 'risers', entry: [first, second], exit: [mirror(first), mirror(second)], t: 0.55 };
         if (model.validatePass(state, request)) continue;
         const { arrow: [from, to], sides } = model.passPreview(state, request);
-        const section = model.sectionAt(bare, 'upper', 0.46 + 0.49 * (from[1] - bottom) / (top - bottom)).world;
+        const section = model.sectionAt(state, 'upper', 0.46 + 0.49 * (from[1] - bottom) / (top - bottom)).world;
         const sideOf = id => {
           const point = section[index.get(id)];
           return Math.sign((to[0] - from[0]) * (point[2] - from[2]) - (to[2] - from[2]) * (point[0] - from[0]));
@@ -796,6 +796,24 @@ test('the arrow of a pass leaves the same lines on each side as the pass itself'
     }
   }
   assert.ok(checked > 200);
+});
+
+test('a pass preview separates the lines in the displayed knot before insertion', () => {
+  const state = model.initialState();
+  const t = model.lineRange('lower').min;
+  const object = 'risers';
+  assert.ok(model.addPass(state, { object, entry: ['L-AB4', 'L-CD4'], exit: ['R-AB4', 'R-CD4'], t }).op);
+  const request = { object, entry: ['L-AB1', 'R-AB1'], exit: ['L-CD1', 'R-CD1'], t };
+  const { arrow: [a, b], sides } = model.passPreview(state, request);
+  const paths = model.evaluate(state).lower;
+  for (const [i, side] of sides.entries()) {
+    for (const id of side) {
+      const point = paths.get(id).find(p => Math.abs(p[1] - a[1]) < 1e-9);
+      assert.ok(point, id);
+      const sign = Math.sign((b[0] - a[0]) * (point[2] - a[2]) - (b[2] - a[2]) * (point[0] - a[0]));
+      assert.equal(sign, i === 0 ? 1 : -1, id);
+    }
+  }
 });
 
 test('a random tangle makes the chosen number of valid moves and keeps them as a history group', () => {

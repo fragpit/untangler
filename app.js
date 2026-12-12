@@ -1176,7 +1176,11 @@
   function finishGesture() {
     const done = gesture;
     gesture = null;
-    if (done.action === 'move' && done.edited) save();
+    if (done.action === 'move' && done.edited) {
+      findGuideStep();
+      updateControls();
+      save();
+    }
     if (done.kind === 'twist') commitTwist(Math.round(done.angle / Math.PI), done.angle);
     if (done.kind === 'flip') {
       scene.setTilt(null);
