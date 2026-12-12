@@ -384,11 +384,14 @@
     const size = config.canopyScale ?? 1;
     const base = config.canopyOrigin;
     const origin = [base[0], linkY + (base[1] - linkY) * size, base[2]];
-    const canopyFrame = { origin, scale: [size, size, size * (config.canopyChord ?? 1) * (config.chordScale ?? 1)] };
+    const spacing = config.rowSpacing ? config.chordScale ?? 1 : 1;
+    const chord = size * (config.canopyChord ?? 1);
+    const canopyFrame = { origin, scale: [size, size, chord * spacing] };
     for (const leaf of leaves) {
       const point = leaf.local ?? canopyPoint(leaf.u, leaf.v);
       const place = local => local.map((value, k) => value * canopyFrame.scale[k] + origin[k]);
       leaf.top = place(point);
+      leaf.referenceTop = [leaf.top[0], leaf.top[1], origin[2] + point[2] * chord];
       leaf.fan = (leaf.fan ?? []).map(segment => segment.map(place));
       leaf.stemIds = leaf.stems ?? [leaf.stem];
       leaf.stem = leaf.stemIds[0];
@@ -400,7 +403,7 @@
     const yAt = t => lerp(linkY, yTop, t);
     const yFork = yAt(T_FORK);
     for (const stem of stems) {
-      const tops = stem.leaves.map(id => leaves[leafIndex.get(id)].top);
+      const tops = stem.leaves.map(id => leaves[leafIndex.get(id)].referenceTop);
       const mean = [0, 1, 2].map(k => tops.reduce((sum, top) => sum + top[k], 0) / tops.length);
       const k = (yFork - linkY) / (mean[1] - linkY);
       stem.fork = [lerp(stem.anchor[0], mean[0], k), lerp(stem.anchor[1], mean[2], k)];
@@ -454,8 +457,9 @@
       const y = yAt(t);
       return leaves.map(leaf => {
         const fork = stems[leaf.stemIndex].fork;
-        const k = (y - yFork) / (leaf.top[1] - yFork);
-        return [lerp(fork[0], leaf.top[0], k), lerp(fork[1], leaf.top[2], k)];
+        const top = leaf.referenceTop;
+        const k = (y - yFork) / (top[1] - yFork);
+        return [lerp(fork[0], top[0], k), lerp(fork[1], top[2], k)];
       });
     }
 
@@ -871,6 +875,12 @@
       return cfg;
     }
 
+    function displaySection(cfg, t) {
+      if (spacing === 1) return cfg;
+      const scale = lerp(1, spacing, Math.min(t / T_FORK, 1));
+      return cfg.map(([x, z]) => [x, z * scale]);
+    }
+
     function configAt(ops, zone, t) {
       const cfg = inputConfig(ops, zone, t);
       for (const op of ops) {
@@ -879,7 +889,7 @@
       for (const op of ops) {
         if (op.persist === 'above' && op.slab[0] < t) applyTwist(op, cfg, zone, progress(op, t));
       }
-      return cfg;
+      return displaySection(cfg, t);
     }
 
     function samplesFor(op) {
@@ -985,7 +995,7 @@
       result.marks = [];
       for (const op of ops) {
         if (op.preview) continue;
-        const cfg = inputConfig(ops, op.zone, op.center);
+        const cfg = displaySection(inputConfig(ops, op.zone, op.center), op.center);
         const list = op.kind === 'block' ? op.clusters[0].members : members(op.body, op.zone);
         const minX = Math.min(...list.map(i => cfg[i][0]));
         const s = shear(state, op.center);
@@ -1361,7 +1371,7 @@
       const ops = prepare(trial);
       const placed = ops.find(item => item.probe);
       const zone = placed.zone;
-      const cfg = inputConfig(ops, zone, placed.center);
+      const cfg = displaySection(inputConfig(ops, zone, placed.center), placed.center);
       for (const item of ops) if (item.persist === 'above' && item.slab[0] < placed.center) applyTwist(item, cfg, zone, 1);
       const s = shear(state, placed.center);
       const world = p => [p[0] + s[0], s[1], p[1] + s[2]];

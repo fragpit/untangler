@@ -12,7 +12,10 @@
     try { canopyId = localStorage.getItem(canopyKey); } catch {}
   }
   const canopy = topology.canopies.find(item => item.id === canopyId) ?? topology.canopies[0];
-  const buildConfig = () => ({ ...canopy.build(), chordScale });
+  const buildConfig = () => {
+    const config = canopy.build();
+    return config.rowSpacing ? { ...config, chordScale } : config;
+  };
   let model = topology.createModel(buildConfig());
   const straightLines = model.config.cascades === false;
   const byId = (id) => document.getElementById(id);
@@ -153,7 +156,7 @@
     url.hash = '';
     url.searchParams.set('random', steps);
     url.searchParams.set('level', level);
-    if (canopy !== topology.canopies[0]) url.searchParams.set('canopy', canopy.id);
+    url.searchParams.set('canopy', canopy.id);
     return url.toString();
   }
 
@@ -729,8 +732,7 @@
     spacingValue.value = spacingInput.value + '%';
     model = topology.createModel(buildConfig());
     scene.setCanopyScale(model.canopyFrame.scale);
-    show();
-    updateControls();
+    refresh();
   });
   spacingInput.addEventListener('change', () => {
     try { localStorage.setItem(spacingKey, String(chordScale)); } catch {}

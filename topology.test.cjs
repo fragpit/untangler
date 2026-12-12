@@ -93,6 +93,19 @@ test('stretching the canopy front to back spreads the rows without changing how 
   for (const chordScale of [1.3, 1.6]) {
     const wide = createModel({ ...horizon150(), chordScale });
     const check = oracleFor(wide);
+    const gap = { object: 'risers', entry: ['L-UBR3', 'L-UBR4'], exit: ['R-C1', 'R-D1'], t: 0.725 };
+    const recorded = model.initialState();
+    assert.ok(model.addPass(recorded, gap).op);
+    assert.deepEqual(wide.windings(recorded), model.windings(recorded));
+    assert.deepEqual(wide.nextStep(recorded), model.nextStep(recorded));
+    assert.deepEqual(wide.evaluate(recorded).poses, model.evaluate(recorded).poses);
+    const generated = item => {
+      let seed = 39;
+      const state = item.initialState();
+      item.randomTangle(state, 6, () => (seed = seed * 16807 % 2147483647) / 2147483647, 3);
+      return state;
+    };
+    assert.deepEqual(generated(wide), generated(model));
     assert.deepEqual(wide.canopyFrame.scale, [1.6, 1.6, 1.6 * 1.36 * chordScale]);
     for (const leaf of wide.leaves) {
       const narrow = model.leaves.find(line => line.id === leaf.id);
@@ -104,8 +117,16 @@ test('stretching the canopy front to back spreads the rows without changing how 
     const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     for (let run = 0; run < 40; run++) {
       const state = randomSequence(wide, random);
+      assert.deepEqual(wide.windings(state), model.windings(state));
       check(state, `chord ${chordScale} run ${run} ` + state.ops.map(wide.describe).join(', '));
     }
+  }
+});
+
+test('row spacing does not stretch canopies without adjustable rows', () => {
+  for (const build of [davinciComma110, beamer3, blackoutPlus18]) {
+    const item = createModel({ ...build(), chordScale: 1.6 });
+    assert.deepEqual(item.canopyFrame, createModel(build()).canopyFrame);
   }
 });
 
