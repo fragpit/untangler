@@ -1891,24 +1891,49 @@
       return null;
     }
 
-    /** Checks that a saved state uses only known lines and well formed operations. */
+    function validOperation(op, history = false) {
+      if (!op || !['lower', 'upper'].includes(op.zone) || !Number.isFinite(op.t) || op.t < 0 || op.t > 1) return false;
+      if (op.seq !== undefined && !Number.isSafeInteger(op.seq)) return false;
+      if (op.angle !== undefined || op.probe !== undefined || op.preview !== undefined) return false;
+      if (op.grow !== undefined && !Number.isFinite(op.grow)) return false;
+      const count = op[countKey(op)];
+      if (!Number.isSafeInteger(count) || !count) return false;
+      if (op.kind === 'block') {
+        return !history && Array.isArray(op.set) && op.set.length > 1 &&
+          new Set(op.set).size === op.set.length && op.set.every(id => pathIndex.has(id)) &&
+          (blockMembers(op.set, 'lower') !== null || blockMembers(op.set, 'upper') !== null);
+      }
+      if (!['canopy', 'rig', 'left', 'right'].includes(op.body)) return false;
+      if ((config.singleRiser || config.fixedRisers) && !isWhole(op.body)) return false;
+      if (op.kind !== 'pass') {
+        if (op.via !== undefined || op.mode !== undefined) return false;
+        return op.kind === 'twist' || (op.kind === 'flip' && ['x', 'z'].includes(op.axis));
+      }
+      const known = id => zoneOf(id) === op.zone && (isWhole(op.body) || strand(id).riser === op.body);
+      const gap = pair => Array.isArray(pair) && pair.length === 2 && pair[0] !== pair[1] && pair.every(known);
+      if (op.mode === 'split') {
+        if (!Array.isArray(op.lines) || !op.lines.length || !op.lines.every(known) ||
+            new Set(op.lines).size !== op.lines.length || !splitMembers(op).minus.length || op.via !== undefined) return false;
+        if (op.entry === undefined && op.exit === undefined) return true;
+      } else if (op.mode !== undefined) return false;
+      return gap(op.entry) && gap(op.exit) && !sameGap(op.entry, op.exit) &&
+        (op.via === undefined || (isWhole(op.body) && gap(op.via) && !sameGap(op.entry, op.via) && !sameGap(op.via, op.exit)));
+    }
+
+    /** Checks the saved journal, its replayable actions and body positions. */
     function validState(saved) {
       if (!saved || saved.version !== 3 || typeof saved.connected !== 'boolean' || !Array.isArray(saved.ops)) return false;
+      if ((config.singleRiser || config.fixedRisers) && !saved.connected) return false;
+      if (saved.seq !== undefined && !Number.isSafeInteger(saved.seq)) return false;
       if (saved.log !== undefined && !(Array.isArray(saved.log) && saved.log.every(entry =>
-        Number.isInteger(entry.n) && typeof entry.text === 'string' && typeof entry.active === 'boolean' &&
-        (entry.remaining === undefined || (typeof entry.remaining === 'object' && Object.values(entry.remaining).every(Number.isInteger)))))) return false;
-      const bodies = ['canopy', 'rig', 'left', 'right'];
+        entry && Number.isSafeInteger(entry.n) && typeof entry.text === 'string' && typeof entry.active === 'boolean' &&
+        (entry.owner === undefined || Number.isSafeInteger(entry.owner)) &&
+        (entry.action === undefined || validOperation(entry.action, true)) &&
+        (entry.remaining === undefined || (entry.remaining && typeof entry.remaining === 'object' &&
+          !Array.isArray(entry.remaining) && Object.values(entry.remaining).every(Number.isSafeInteger)))))) return false;
       const offsets = saved.offsets ?? {};
-      if (!['canopy', 'rig'].every(key => Array.isArray(offsets[key]) && offsets[key].length === 3 && offsets[key].every(Number.isFinite))) return false;
-      return saved.ops.every(op => (op.kind === 'block' || bodies.includes(op.body)) && ['lower', 'upper'].includes(op.zone) && Number.isFinite(op.t) && (
-        (op.kind === 'twist' && Number.isInteger(op.halfTurns) && op.halfTurns !== 0) ||
-        (op.kind === 'flip' && ['x', 'z'].includes(op.axis) && Number.isInteger(op.turns) && op.turns !== 0) ||
-        (op.kind === 'block' && Number.isInteger(op.turns) && op.turns !== 0 && Array.isArray(op.set) && op.set.length > 1 &&
-          op.set.every(id => pathIndex.has(id))) ||
-        (op.kind === 'pass' && Number.isInteger(op.turns) && op.turns !== 0 && (op.mode === 'split'
-          ? Array.isArray(op.lines) && op.lines.length > 0 && op.lines.every(id => zoneOf(id) === op.zone)
-          : [...op.entry, ...op.exit].length === 4 && [...op.entry, ...op.exit, ...(op.via ?? [])].every(id => zoneOf(id) === op.zone) &&
-            (op.via === undefined || (Array.isArray(op.via) && op.via.length === 2))))));
+      return ['canopy', 'rig'].every(key => Array.isArray(offsets[key]) && offsets[key].length === 3 && offsets[key].every(Number.isFinite)) &&
+        saved.ops.every(op => validOperation(op));
     }
 
     /**

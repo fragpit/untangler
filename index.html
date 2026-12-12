@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="styles.css">
   <script defer src="vendor/three.min.js"></script>
   <script defer src="topology.js"></script>
+  <script defer src="storage.js"></script>
   <script defer src="scene.js"></script>
   <script defer src="app.js"></script>
 </head>
@@ -111,6 +112,7 @@
           <p class="viewport-error" id="viewport-error" hidden></p>
           <noscript><p class="viewport-error">Enable JavaScript to use the 3D editor.</p></noscript>
         </div>
+        <p id="storage-warning" role="alert" hidden></p>
         <div class="scene-footer">
           <div class="legend" id="legend" aria-label="Line group colors"></div>
           <span class="pass-count" id="pass-count" aria-live="polite">No line twists</span>

@@ -31,7 +31,10 @@
   for (const item of topology.canopies) canopySelect.append(new Option(item.label, item.id));
   canopySelect.value = canopy.id;
   canopySelect.addEventListener('change', () => {
-    try { localStorage.setItem(canopyKey, canopySelect.value); } catch {}
+    try { localStorage.setItem(canopyKey, canopySelect.value); } catch {
+      window.location.search = '?canopy=' + encodeURIComponent(canopySelect.value);
+      return;
+    }
     window.location.search = '';
   });
   if (model.config.singleRiser || model.config.fixedRisers) {
@@ -102,43 +105,24 @@
     return;
   }
 
-  const storageKey = 'untangler.' + canopy.id + '.v3';
-  let state = model.initialState();
-  let restored = false;
-  try {
-    const saved = JSON.parse(localStorage.getItem(storageKey));
-    if (model.validState(saved)) {
-      state = saved;
-      model.tidy(state);
-      restored = true;
-    }
-  } catch {}
-  let dirty = restored;
-  const historyKey = storageKey + '.history';
+  const warning = byId('storage-warning');
+  const storage = createLayoutStorage(model, message => {
+    warning.textContent = message;
+    warning.hidden = !message;
+  });
   const historyLimit = 50;
-  let history = [];
-  let future = [];
-  try {
-    ({ past: history, future } = model.unpackHistory(JSON.parse(localStorage.getItem(historyKey))));
-  } catch {}
+  let { state, dirty, past: history, future } = storage.load();
   function save() {
-    try {
-      if (dirty) localStorage.setItem(storageKey, JSON.stringify(state));
-      else localStorage.removeItem(storageKey);
-    } catch {}
-    try {
-      if (history.length || future.length) localStorage.setItem(historyKey, JSON.stringify(model.packHistory({ past: history, future })));
-      else localStorage.removeItem(historyKey);
-    } catch {
-      try { localStorage.removeItem(historyKey); } catch {}
-    }
+    storage.save({ state, dirty, past: history, future });
   }
   function rememberState() {
     history.push({ state: structuredClone(state), dirty });
     future.length = 0;
     if (history.length > historyLimit) history.shift();
   }
-  window.addEventListener('pagehide', save);
+  window.addEventListener('pagehide', () => {
+    if (gesture?.edited || animating) save();
+  });
 
   function seededRandom(seed) {
     let value = seed >>> 0;
@@ -177,6 +161,7 @@
     dirty = true;
     sharedMessage = 'Opened a random tangle of ' + made + (made === 1 ? ' move' : ' moves') + ', level ' + model.levels[level] + '. Untangle it!';
     window.history.replaceState(null, '', window.location.pathname);
+    save();
   }
 
   let object = 'canopy';

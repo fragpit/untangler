@@ -1033,6 +1033,17 @@ test('saved states are accepted only with known lines and well formed operations
   assert.ok(model.validState(JSON.parse(JSON.stringify(state))));
   assert.ok(!model.validState({ ...state, ops: [{ kind: 'pass', body: 'canopy', zone: 'upper', t: 0.7, turns: 1, entry: ['X', 'Y'], exit: ['L-A1', 'L-A2'] }] }));
   assert.ok(!model.validState({ version: 2 }));
+  const pass = { kind: 'pass', body: 'rig', t: 0.7, zone: 'upper', turns: 1, entry: ['L-A1', 'L-A2'], exit: ['L-D1', 'L-D2'] };
+  for (const op of [
+    null, { ...pass, entry: undefined }, { ...pass, entry: ['L-A1', 'L-B1', 'L-C1'], exit: ['R-C1'] },
+    { ...pass, via: ['L-A1', 'X'] }, { ...pass, via: 1 }, { ...pass, mode: 'split', lines: ['L-C1', 'X'] },
+    { ...pass, kind: 'block', set: ['L-A1', 'L-A1'] }, { ...pass, kind: 'flip', axis: 'z', mode: 'split' },
+  ]) assert.equal(model.validState({ ...state, ops: [op] }), false);
+  const broken = structuredClone(state);
+  broken.log[0].action = { ...pass, exit: [] };
+  assert.equal(model.validState(broken), false);
+  const packed = model.packHistory({ past: [{ state: broken, dirty: true }], future: [] });
+  assert.deepEqual(model.unpackHistory(packed), { past: [], future: [] });
 });
 
 test('the guide untangles any tangle step by step and never adds turns', () => {
@@ -1155,4 +1166,42 @@ test('undo and redo steps survive saving and loading', () => {
   assert.deepEqual(model.unpackHistory(null), empty);
   assert.deepEqual(model.unpackHistory({ ...packed, version: 2 }), empty);
   assert.deepEqual(reload({ ...packed, items: [] }), empty);
+});
+
+test('storage preserves the last good layout and reports read and write failures', () => {
+  const createLayoutStorage = require('./storage.js');
+  const data = new Map();
+  let blocked = '';
+  let message;
+  const storage = createLayoutStorage(model, text => { message = text; }, () => ({
+    getItem: key => data.get(key) ?? null,
+    setItem(key, value) {
+      if (blocked && key.endsWith(blocked)) throw new Error('Storage full');
+      data.set(key, value);
+    },
+    removeItem: key => data.delete(key),
+  }));
+  const session = storage.load();
+  const key = 'untangler.horizon150.v3';
+  session.past.push({ state: structuredClone(session.state), dirty: false });
+  model.addFlip(session.state, 'rig', 'x', 1);
+  session.dirty = true;
+  storage.save(session);
+  assert.equal(message, '');
+  assert.deepEqual(storage.load().state.ops, session.state.ops);
+  const before = new Map(data);
+  model.addTwist(session.state, 'rig', 2);
+  blocked = '.v3';
+  storage.save(session);
+  assert.match(message, /Could not save/);
+  assert.deepEqual(data, before);
+  blocked = '.history';
+  storage.save(session);
+  assert.match(message, /history could not be saved/);
+  assert.deepEqual(storage.load().state.ops, session.state.ops);
+  assert.equal(storage.load().past.length, 0);
+  data.set(key, '{');
+  assert.equal(storage.load().dirty, false);
+  assert.match(message, /Could not load/);
+  assert.equal(data.get(key), '{');
 });

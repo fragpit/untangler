@@ -131,6 +131,7 @@ h1 { font-size: clamp(30px, 3.6vw, 47px); line-height: 1.08; font-weight: 720; l
 
 .workbench { display: grid; grid-template-columns: minmax(0, 1fr) 315px; grid-template-rows: clamp(560px, 74vh, 820px); gap: 13px; align-items: stretch; }
 .scene-card, .inspector { border-radius: 13px; overflow: hidden; }
+#storage-warning { margin: 0; padding: 8px 12px; background: var(--paper); color: var(--ink); font-size: 13px; }
 .scene-card { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--scene-base); border: 1px solid var(--scene-border); }
 .inspector { min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .workbench:is(:fullscreen, .is-expanded) {
